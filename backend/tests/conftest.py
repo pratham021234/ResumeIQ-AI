@@ -15,6 +15,7 @@ backend_root = Path(__file__).resolve().parent.parent
 if str(backend_root) not in sys.path:
     sys.path.insert(0, str(backend_root))
 
+from app.core.config import settings
 from app.core.database import Base, get_db as core_get_db
 from app.api.deps import get_db as deps_get_db
 from app.models.models import User
@@ -31,7 +32,10 @@ test_engine = create_engine(
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 @pytest.fixture(autouse=True)
-def setup_test_db():
+def setup_test_db(tmp_path, monkeypatch):
+    isolated_uploads = tmp_path / "uploads"
+    os.makedirs(isolated_uploads, exist_ok=True)
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(isolated_uploads))
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     yield

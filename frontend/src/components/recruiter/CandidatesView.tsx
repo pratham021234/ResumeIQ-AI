@@ -18,7 +18,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { CandidateRankingItem, RecruiterJob } from '@/types';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 
 interface CandidatesViewProps {
   candidates: CandidateRankingItem[];
@@ -43,6 +43,8 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
   const [experienceLevelFilter, setExperienceLevelFilter] = useState<string>('All');
   const [educationFilter, setEducationFilter] = useState<string>('All');
   const [sortBy, setSortBy] = useState<'ats_score' | 'match_score' | 'skill_match' | 'experience_match'>('ats_score');
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [isExporting, setIsExporting] = useState<'csv' | 'pdf' | null>(null);
 
   // Collect available unique skills across all candidates
   const allAvailableSkills = useMemo(() => {
@@ -120,14 +122,36 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
     sortBy,
   ]);
 
-  const handleExportCsv = () => {
-    const url = api.getExportCandidatesCsvUrl(selectedJobId || undefined);
-    window.open(url, '_blank');
+  const handleExportCsv = async () => {
+    setExportError(null);
+    setIsExporting('csv');
+    try {
+      await api.downloadRecruiterCsv(selectedJobId || undefined);
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        setExportError(err.message);
+      } else {
+        setExportError(err instanceof Error ? err.message : 'Failed to export candidate CSV.');
+      }
+    } finally {
+      setIsExporting(null);
+    }
   };
 
-  const handleExportPdf = () => {
-    const url = api.getExportCandidatesPdfUrl(selectedJobId || undefined);
-    window.open(url, '_blank');
+  const handleExportPdf = async () => {
+    setExportError(null);
+    setIsExporting('pdf');
+    try {
+      await api.downloadRecruiterPdf(selectedJobId || undefined);
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        setExportError(err.message);
+      } else {
+        setExportError(err instanceof Error ? err.message : 'Failed to export executive PDF report.');
+      }
+    } finally {
+      setIsExporting(null);
+    }
   };
 
   return (
@@ -155,18 +179,20 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               onClick={handleExportCsv}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 transition-colors flex items-center gap-2 shadow-xs"
+              disabled={isExporting !== null}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 transition-colors flex items-center gap-2 shadow-xs disabled:opacity-50"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>Export CSV</span>
+              <span>{isExporting === 'csv' ? 'Exporting CSV...' : 'Export CSV'}</span>
             </button>
 
             <button
               onClick={handleExportPdf}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 transition-colors flex items-center gap-2 shadow-xs"
+              disabled={isExporting !== null}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 transition-colors flex items-center gap-2 shadow-xs disabled:opacity-50"
             >
               <FileText className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-              <span>Export PDF Report</span>
+              <span>{isExporting === 'pdf' ? 'Exporting PDF...' : 'Export PDF Report'}</span>
             </button>
 
             <button
@@ -178,6 +204,12 @@ export const CandidatesView: React.FC<CandidatesViewProps> = ({
             </button>
           </div>
         </div>
+        {exportError && (
+          <div className="mt-4 p-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{exportError}</span>
+          </div>
+        )}
       </div>
 
       {/* Filter and Search Bar */}

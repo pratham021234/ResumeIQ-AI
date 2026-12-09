@@ -115,6 +115,52 @@ class ApiClient {
     }
   }
 
+  private async downloadAuthenticatedFile(endpoint: string, fallbackFilename: string): Promise<void> {
+    const token = this.getToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      method: 'GET',
+      headers,
+    });
+
+    if (!response.ok) {
+      let errMessage = 'Failed to download file.';
+      try {
+        const errData = await response.json();
+        errMessage = errData.detail || errData.message || response.statusText;
+      } catch {
+        errMessage = response.statusText || errMessage;
+      }
+
+      if (response.status === 401) {
+        this.clearToken();
+        throw new ApiError('Your session has expired. Please sign in again to download this file.', 401);
+      }
+
+      throw new ApiError(errMessage || 'Failed to download file.', response.status);
+    }
+
+    const disposition = response.headers.get('content-disposition') || '';
+    const match = disposition.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
+    const filename = match?.[1] ? decodeURIComponent(match[1].trim()) : fallbackFilename;
+
+    const blob = await response.blob();
+    if (typeof window !== 'undefined') {
+      const objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1000);
+    }
+  }
+
   // Auth
   async signup(data: { email: string; password: string; full_name?: string }): Promise<{ access_token: string; user: User }> {
     const res = await this.request<{ access_token: string; user: User }>('/auth/signup', {
@@ -340,9 +386,13 @@ class ApiClient {
     }
   }
 
-  // Reports
-  getReportPdfUrl(analysisId: string): string {
-    return `${API_BASE}/reports/${analysisId}/pdf`;
+  // Reports & Private Downloads
+  async downloadResume(resumeId: string, filename?: string): Promise<void> {
+    await this.downloadAuthenticatedFile(`/resumes/${encodeURIComponent(resumeId)}/download`, filename || 'resume.pdf');
+  }
+
+  async downloadReportPdf(analysisId: string, filename?: string): Promise<void> {
+    await this.downloadAuthenticatedFile(`/reports/${encodeURIComponent(analysisId)}/pdf`, filename || 'ResumeIQ_Audit_Report.pdf');
   }
 
   // --- RECRUITER PORTAL API ---
@@ -435,12 +485,21 @@ class ApiClient {
     return await this.request<CandidateDetail>(`/recruiter/candidates/${analysisId}`);
   }
 
-  getExportCandidatesCsvUrl(jobId?: string): string {
-    return `${API_BASE}/recruiter/export/csv${jobId ? `?job_id=${jobId}` : ''}`;
+  async downloadRecruiterCandidateResume(analysisId: string, filename?: string): Promise<void> {
+    await this.downloadAuthenticatedFile(
+      `/recruiter/candidates/${encodeURIComponent(analysisId)}/resume`,
+      filename || 'candidate_resume.pdf',
+    );
   }
 
-  getExportCandidatesPdfUrl(jobId?: string): string {
-    return `${API_BASE}/recruiter/export/pdf${jobId ? `?job_id=${jobId}` : ''}`;
+  async downloadRecruiterCsv(jobId?: string): Promise<void> {
+    const qs = jobId ? `?job_id=${encodeURIComponent(jobId)}` : '';
+    await this.downloadAuthenticatedFile(`/recruiter/export/csv${qs}`, 'ResumeIQ_Candidate_Leaderboard.csv');
+  }
+
+  async downloadRecruiterPdf(jobId?: string): Promise<void> {
+    const qs = jobId ? `?job_id=${encodeURIComponent(jobId)}` : '';
+    await this.downloadAuthenticatedFile(`/recruiter/export/pdf${qs}`, 'ResumeIQ_Candidate_Screening_Report.pdf');
   }
 
   // Subscription Billing

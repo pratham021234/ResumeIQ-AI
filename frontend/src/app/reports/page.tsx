@@ -11,9 +11,9 @@ import {
   Clock,
   Sparkles,
   Building,
-  Briefcase,
+  AlertCircle,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { Analysis } from '@/types';
 import { DEMO_ANALYSIS } from '@/lib/demoData';
 import { formatDate } from '@/lib/utils';
@@ -21,6 +21,8 @@ import { formatDate } from '@/lib/utils';
 export default function ReportsPage() {
   const [analyses, setAnalyses] = useState<Analysis[]>([DEMO_ANALYSIS]);
   const [loading, setLoading] = useState(true);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadReports() {
@@ -36,9 +38,21 @@ export default function ReportsPage() {
     loadReports();
   }, []);
 
-  const handleDownload = (id: string) => {
-    const url = api.getReportPdfUrl(id);
-    window.open(url, '_blank');
+  const handleDownload = async (id: string, companyName?: string) => {
+    setDownloadError(null);
+    setDownloadingId(id);
+    try {
+      const safeCompany = (companyName || 'Report').replace(/[^A-Za-z0-9_-]+/g, '_');
+      await api.downloadReportPdf(id, `ResumeIQ_Analysis_${safeCompany}.pdf`);
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        setDownloadError(err.message);
+      } else {
+        setDownloadError(err instanceof Error ? err.message : 'Unable to download PDF report.');
+      }
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   return (
@@ -63,6 +77,14 @@ export default function ReportsPage() {
             <span>Generate New Audit</span>
           </Link>
         </div>
+
+        {/* Download error banner */}
+        {downloadError && (
+          <div className="p-3.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{downloadError}</span>
+          </div>
+        )}
 
         {/* Reports Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -133,11 +155,12 @@ export default function ReportsPage() {
                     <ExternalLink className="w-3 h-3" />
                   </Link>
                   <button
-                    onClick={() => handleDownload(report.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity shadow-xs"
+                    onClick={() => handleDownload(report.id, report.company_name)}
+                    disabled={downloadingId === report.id}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity shadow-xs disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Download PDF</span>
+                    <span>{downloadingId === report.id ? 'Downloading...' : 'Download PDF'}</span>
                   </button>
                 </div>
               </div>

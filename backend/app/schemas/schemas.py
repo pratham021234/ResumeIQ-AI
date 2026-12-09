@@ -227,8 +227,8 @@ class DashboardStatsOut(BaseModel):
 class ReportOut(BaseModel):
     id: str
     analysis_id: str
-    file_path: str
     format: str
+    download_url: Optional[str] = None
     created_at: datetime
 
     class Config:

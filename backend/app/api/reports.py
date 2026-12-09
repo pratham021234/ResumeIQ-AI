@@ -1,12 +1,11 @@
-import os
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
 from app.models.models import Report, Analysis, Resume, JobDescription, User
 from app.schemas.schemas import ReportOut
+from app.services.document_storage import DocumentStorageService
 from app.services.pdf_report_service import PDFReportService
-from app.core.config import settings
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
@@ -17,19 +16,31 @@ def download_report_pdf(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    analysis_id = DocumentStorageService.validate_identifier(analysis_id, "analysis_id")
     analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
     if not analysis:
         raise HTTPException(status_code=404, detail="Analysis report not found")
-    if str(analysis.user_id) != str(current_user.id):
+    if not analysis.user_id or str(analysis.user_id) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this report")
 
+    job = db.query(JobDescription).filter(JobDescription.id == analysis.job_id).first()
     report = db.query(Report).filter(Report.analysis_id == analysis_id).order_by(Report.created_at.desc()).first()
 
-    if not report or not os.path.exists(report.file_path):
-        resume = db.query(Resume).filter(Resume.id == analysis.resume_id).first()
-        job = db.query(JobDescription).filter(JobDescription.id == analysis.job_id).first()
+    resolved_pdf = (
+        DocumentStorageService.resolve_stored_path(str(report.file_path))
+        if report and report.file_path
+        else None
+    )
 
-        pdf_path = os.path.join(settings.UPLOAD_DIR, "reports", f"{analysis_id}_report.pdf")
+    if not resolved_pdf:
+        resume = db.query(Resume).filter(Resume.id == analysis.resume_id).first()
+        pdf_path = str(
+            DocumentStorageService.new_storage_path(
+                category="reports",
+                ext=".pdf",
+                stem=f"{analysis_id}_report",
+            )
+        )
         analysis_data = {
             "overall_ats_score": analysis.overall_ats_score,
             "job_match_score": analysis.job_match_score,
@@ -45,16 +56,30 @@ def download_report_pdf(
             "created_at": analysis.created_at.isoformat()
         }
         PDFReportService.generate_analysis_pdf(analysis_data, pdf_path)
-        return FileResponse(
-            pdf_path,
-            media_type="application/pdf",
-            filename=f"ResumeIQ_Analysis_{job.company if job else 'Report'}.pdf"
-        )
 
-    return FileResponse(
-        report.file_path,
-        media_type="application/pdf",
-        filename=os.path.basename(report.file_path)
+        if report:
+            setattr(report, "file_path", pdf_path)
+            if not report.user_id:
+                setattr(report, "user_id", str(current_user.id))
+        else:
+            db.add(Report(
+                id=str(uuid.uuid4()),
+                user_id=str(current_user.id),
+                analysis_id=analysis_id,
+                file_path=pdf_path,
+                format="pdf"
+            ))
+        db.commit()
+
+        resolved_pdf = DocumentStorageService.resolve_stored_path(pdf_path)
+        if not resolved_pdf:
+            raise HTTPException(status_code=500, detail="Failed to render PDF report")
+
+    company_label = str(job.company) if job and job.company else "Report"
+    return DocumentStorageService.build_private_file_response(
+        file_path=resolved_pdf,
+        download_name=f"ResumeIQ_Analysis_{company_label}",
+        ext=".pdf",
     )
 
 
@@ -64,11 +89,18 @@ def get_report_meta(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    analysis_id = DocumentStorageService.validate_identifier(analysis_id, "analysis_id")
     report = db.query(Report).filter(Report.analysis_id == analysis_id).first()
     if not report:
         raise HTTPException(status_code=404, detail="Report metadata not found")
     analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
     owner_id = report.user_id or (analysis.user_id if analysis else None)
-    if str(owner_id) != str(current_user.id):
+    if not owner_id or str(owner_id) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this report")
-    return ReportOut.model_validate(report)
+    return ReportOut(
+        id=str(report.id),
+        analysis_id=str(report.analysis_id),
+        format=str(report.format or "pdf"),
+        download_url=f"/api/reports/{analysis_id}/pdf",
+        created_at=report.created_at,
+    )

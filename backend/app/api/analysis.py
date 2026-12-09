@@ -12,6 +12,7 @@ from app.models.models import (
 from app.schemas.schemas import AnalysisRequest, AnalysisOut
 from app.scoring.ats_scoring import ATSScoringEngine
 from app.parsers.resume_parser import ResumeParser
+from app.services.document_storage import DocumentStorageService
 from app.services.pdf_report_service import PDFReportService
 from app.core.config import settings
 
@@ -112,10 +113,11 @@ def run_analysis(
 
     # 1. Resolve Resume
     if req.resume_id:
-        resume = db.query(Resume).filter(Resume.id == req.resume_id).first()
+        resume_id = DocumentStorageService.validate_identifier(req.resume_id, "resume_id")
+        resume = db.query(Resume).filter(Resume.id == resume_id).first()
         if not resume:
             raise HTTPException(status_code=404, detail="Resume not found")
-        if str(resume.user_id) != user_id:
+        if not resume.user_id or str(resume.user_id) != user_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to use this resume")
         resume_data = {
             "raw_text": resume.raw_text,
@@ -160,10 +162,11 @@ def run_analysis(
 
     # 2. Resolve Job Description
     if req.job_id:
-        job = db.query(JobDescription).filter(JobDescription.id == req.job_id).first()
+        job_id = DocumentStorageService.validate_identifier(req.job_id, "job_id")
+        job = db.query(JobDescription).filter(JobDescription.id == job_id).first()
         if not job:
             raise HTTPException(status_code=404, detail="Job description not found")
-        if str(job.user_id) != user_id:
+        if not job.user_id or str(job.user_id) != user_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to use this job description")
     elif req.job_text:
         job = JobDescription(
@@ -265,7 +268,13 @@ def run_analysis(
         ))
 
     # 10. Generate PDF report
-    pdf_path = os.path.join(settings.UPLOAD_DIR, "reports", f"{analysis.id}_report.pdf")
+    pdf_path = str(
+        DocumentStorageService.new_storage_path(
+            category="reports",
+            ext=".pdf",
+            stem=f"{analysis.id}_report",
+        )
+    )
     analysis_full_dict = {
         **analysis_res,
         "resume_title": resume.title,
@@ -287,7 +296,7 @@ def run_analysis(
 
     if user_id:
         from app.services.billing_service import BillingService
-        BillingService.increment_analysis_usage(str(user_id), db)
+        BillingService.increment_analysis_usage(user_id, db)
 
     return build_analysis_response(analysis, db)
 

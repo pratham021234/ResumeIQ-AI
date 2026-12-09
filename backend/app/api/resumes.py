@@ -1,18 +1,16 @@
 import os
 import uuid
+from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
-from app.models.models import Resume, ResumeVersion, User, Analysis, CoverLetter
+from app.models.models import Resume, ResumeVersion, User, CoverLetter
 from app.schemas.schemas import ResumeOut, ResumeUpdate
 from app.parsers.resume_parser import ResumeParser
-from app.core.config import settings
+from app.services.document_storage import DocumentStorageService
 
 router = APIRouter(prefix="/resumes", tags=["Resumes"])
-
-MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt"}
 
 @router.post("/upload", response_model=ResumeOut)
 async def upload_resume(
@@ -21,39 +19,27 @@ async def upload_resume(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    # Validate extension
-    filename = file.filename or "resume.pdf"
-    ext = os.path.splitext(filename)[1].lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file format '{ext}'. Please upload a PDF or DOCX file."
-        )
-
-    # Read content
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File size exceeds maximum limit of 10MB."
-        )
-
-    # Save to disk
-    safe_filename = f"{uuid.uuid4().hex}_{file.filename}"
-    file_path = os.path.join(settings.UPLOAD_DIR, safe_filename)
-    with open(file_path, "wb") as f:
-        f.write(content)
+    validated = await DocumentStorageService.read_and_validate_upload(file)
+    file_path = DocumentStorageService.save_private_bytes(
+        content=validated.content,
+        category="resumes",
+        ext=validated.ext,
+    )
 
     # Parse resume
     try:
-        parsed_data = ResumeParser.parse_file(file_path, file_type=file.content_type)
-    except Exception as e:
+        parsed_data = ResumeParser.parse_file(file_path, file_type=validated.mime_type)
+    except Exception:
+        try:
+            os.remove(file_path)
+        except OSError:
+            pass
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Failed to parse resume: {str(e)}"
+            detail="Failed to parse resume content. Ensure the file is not corrupted."
         )
 
-    resume_title = title or os.path.splitext(filename)[0].replace("_", " ").title()
+    resume_title = (title or os.path.splitext(validated.display_name)[0].replace("_", " ").title()).strip() or "Resume"
     user_id = str(current_user.id)
 
     # Save to database
@@ -61,10 +47,10 @@ async def upload_resume(
         id=str(uuid.uuid4()),
         user_id=user_id,
         title=resume_title,
-        file_name=filename,
+        file_name=validated.display_name,
         file_path=file_path,
-        file_size=len(content),
-        file_type=file.content_type or ("application/pdf" if ext == ".pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        file_size=len(validated.content),
+        file_type=validated.mime_type,
         raw_text=parsed_data.get("raw_text", ""),
         parsed_sections=parsed_data.get("parsed_sections", {}),
         formatting_meta=parsed_data.get("formatting_meta", {})
@@ -106,12 +92,37 @@ def get_resume(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    resume_id = DocumentStorageService.validate_identifier(resume_id, "resume_id")
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
     if not resume:
         raise HTTPException(status_code=404, detail="Resume not found")
-    if str(resume.user_id) != str(current_user.id):
+    if not resume.user_id or str(resume.user_id) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this resume")
     return ResumeOut.model_validate(resume)
+
+@router.get("/{resume_id}/download")
+def download_resume_file(
+    resume_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    resume_id = DocumentStorageService.validate_identifier(resume_id, "resume_id")
+    resume = db.query(Resume).filter(Resume.id == resume_id).first()
+    if not resume:
+        raise HTTPException(status_code=404, detail="Resume not found")
+    if not resume.user_id or str(resume.user_id) != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to download this resume")
+
+    resolved_path = DocumentStorageService.resolve_stored_path(str(resume.file_path) if resume.file_path else None)
+    if not resolved_path:
+        raise HTTPException(status_code=404, detail="Resume document file is not available")
+
+    ext = resolved_path.suffix.lower() or Path(str(resume.file_name or "")).suffix.lower() or ".pdf"
+    return DocumentStorageService.build_private_file_response(
+        file_path=resolved_path,
+        download_name=resume.file_name or resume.title or f"resume_{resume_id}",
+        ext=ext,
+    )
 
 @router.put("/{resume_id}", response_model=ResumeOut)
 def update_resume(
@@ -120,10 +131,11 @@ def update_resume(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    resume_id = DocumentStorageService.validate_identifier(resume_id, "resume_id")
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
     if not resume:
         raise HTTPException(status_code=404, detail="Resume not found")
-    if str(resume.user_id) != str(current_user.id):
+    if not resume.user_id or str(resume.user_id) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to modify this resume")
 
     if data.title:
@@ -155,19 +167,27 @@ def duplicate_resume(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    resume_id = DocumentStorageService.validate_identifier(resume_id, "resume_id")
     source = db.query(Resume).filter(Resume.id == resume_id).first()
     if not source:
         raise HTTPException(status_code=404, detail="Source resume not found")
-    if str(source.user_id) != str(current_user.id):
+    if not source.user_id or str(source.user_id) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to duplicate this resume")
 
     user_id = str(current_user.id)
+    ext = Path(str(source.file_name or "")).suffix.lower() or ".pdf"
+    copied_path = DocumentStorageService.copy_stored_file(
+        str(source.file_path) if source.file_path else None,
+        category="resumes",
+        ext=ext if ext in {".pdf", ".docx", ".txt"} else ".pdf",
+    )
+
     new_resume = Resume(
         id=str(uuid.uuid4()),
         user_id=user_id,
         title=f"{source.title} (Copy)",
         file_name=source.file_name,
-        file_path=source.file_path,
+        file_path=copied_path,
         file_size=source.file_size,
         file_type=source.file_type,
         raw_text=source.raw_text,
@@ -197,10 +217,11 @@ def delete_resume(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    resume_id = DocumentStorageService.validate_identifier(resume_id, "resume_id")
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
     if not resume:
         raise HTTPException(status_code=404, detail="Resume not found")
-    if str(resume.user_id) != str(current_user.id):
+    if not resume.user_id or str(resume.user_id) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to delete this resume")
 
     try:
@@ -213,20 +234,23 @@ def delete_resume(
             from app.models.models import CandidateEvaluation
             db.query(CandidateEvaluation).filter(CandidateEvaluation.analysis_id.in_(analysis_ids)).delete(synchronize_session=False)
 
-        # Remove physical file if on disk
-        if resume.file_path and os.path.exists(resume.file_path):
-            try:
-                os.remove(resume.file_path)
-            except Exception:
-                pass
+        stored_path = str(resume.file_path) if resume.file_path else None
 
         # Delete resume (cascades versions and analyses)
         db.delete(resume)
         db.commit()
+
+        # Remove physical file only if safely inside storage root and unreferenced
+        DocumentStorageService.delete_stored_file_if_unreferenced(
+            db,
+            stored_path,
+            exclude_resume_id=resume_id,
+        )
+
         return {"status": "success", "message": "Resume deleted successfully", "id": resume_id}
-    except Exception as e:
+    except Exception:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete resume: {str(e)}"
+            detail="Failed to delete resume."
         )

@@ -39,7 +39,7 @@ import {
   RecruiterJobCreate,
   User as UserType,
 } from '@/types';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import {
   DEMO_RECRUITER_JOBS,
   DEMO_RANKED_CANDIDATES,
@@ -64,6 +64,7 @@ export default function RecruiterPortalPage() {
   const [isJobModalOpen, setIsJobModalOpen] = useState(false);
   const [selectedCandidateDetail, setSelectedCandidateDetail] = useState<CandidateDetail | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const loadRecruiterWorkspace = async () => {
     const liveJobs = await api.getRecruiterJobs();
@@ -218,9 +219,18 @@ export default function RecruiterPortalPage() {
     setIsAuthModalOpen(true);
   };
 
-  const handleExportPdf = () => {
-    const url = api.getExportCandidatesPdfUrl(selectedJobId || undefined);
-    window.open(url, '_blank');
+  const handleExportPdf = async () => {
+    setExportError(null);
+    try {
+      await api.downloadRecruiterPdf(selectedJobId || undefined);
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        setUser(null);
+        setIsAuthModalOpen(true);
+      } else {
+        setExportError(err instanceof Error ? err.message : 'Failed to export executive PDF report.');
+      }
+    }
   };
 
   return (
@@ -307,6 +317,11 @@ export default function RecruiterPortalPage() {
 
         {/* Tab View Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {exportError && (
+            <div className="mb-4 p-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
+              {exportError}
+            </div>
+          )}
           {activeTab === 'jobs' && (
             <JobsView
               jobs={jobs}

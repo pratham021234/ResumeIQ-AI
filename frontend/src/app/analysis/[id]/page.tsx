@@ -24,7 +24,7 @@ import {
   Sparkles,
   ArrowRight,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { Analysis } from '@/types';
 import { DEMO_ANALYSIS } from '@/lib/demoData';
 import { formatDate } from '@/lib/utils';
@@ -36,6 +36,8 @@ function AnalysisContent() {
 
   const [analysis, setAnalysis] = useState<Analysis>(DEMO_ANALYSIS);
   const [loading, setLoading] = useState(true);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'keywords' | 'skills' | 'audit' | 'sections'>('overview');
 
   useEffect(() => {
@@ -57,9 +59,21 @@ function AnalysisContent() {
     loadAnalysis();
   }, [analysisId]);
 
-  const handleDownloadPDF = () => {
-    const url = api.getReportPdfUrl(analysis.id);
-    window.open(url, '_blank');
+  const handleDownloadPDF = async () => {
+    setDownloadError(null);
+    setDownloadingPdf(true);
+    try {
+      const safeCompany = (analysis.company_name || 'Report').replace(/[^A-Za-z0-9_-]+/g, '_');
+      await api.downloadReportPdf(analysis.id, `ResumeIQ_Analysis_${safeCompany}.pdf`);
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        setDownloadError(err.message);
+      } else {
+        setDownloadError(err instanceof Error ? err.message : 'Unable to download PDF report.');
+      }
+    } finally {
+      setDownloadingPdf(false);
+    }
   };
 
   const criticalKeywords = analysis.keywords.filter((k) => k.category === 'Critical Missing');
@@ -105,10 +119,11 @@ function AnalysisContent() {
 
             <button
               onClick={handleDownloadPDF}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors shadow-xs"
+              disabled={downloadingPdf}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-700 transition-colors shadow-xs disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Download PDF Report</span>
+              <span>{downloadingPdf ? 'Downloading...' : 'Download PDF Report'}</span>
             </button>
 
             <Link
@@ -128,6 +143,13 @@ function AnalysisContent() {
             </Link>
           </div>
         </div>
+
+        {downloadError && (
+          <div className="p-3.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{downloadError}</span>
+          </div>
+        )}
 
         {/* 4 Major Score Cards with Radial Gauges */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

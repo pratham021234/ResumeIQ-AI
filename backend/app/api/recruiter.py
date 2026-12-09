@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Query
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_recruiter
@@ -25,6 +26,7 @@ from app.core.config import settings
 from app.scoring.ats_scoring import ATSScoringEngine
 from app.scoring.keyword_extractor import extract_keywords_from_jd
 from app.parsers.resume_parser import ResumeParser
+from app.services.document_storage import DocumentStorageService
 from app.services.pdf_report_service import PDFReportService
 
 router = APIRouter(prefix="/recruiter", tags=["Recruiter Portal"])
@@ -325,6 +327,7 @@ async def screen_batch_resumes(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_recruiter)
 ):
+    job_id = DocumentStorageService.validate_identifier(job_id, "job_id")
     if not files or len(files) == 0:
         raise HTTPException(status_code=400, detail="Please upload at least 1 resume.")
     if len(files) > 100:
@@ -333,34 +336,48 @@ async def screen_batch_resumes(
     job = db.query(JobDescription).filter(JobDescription.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Target job description not found")
-    if str(job.user_id) != str(current_user.id):
+    if not job.user_id or str(job.user_id) != str(current_user.id):
         raise HTTPException(status_code=403, detail="Not authorized to screen candidates for this job opening")
+
+    max_batch_bytes = max(DocumentStorageService.get_max_upload_bytes() * 10, 50 * 1024 * 1024)
+    validated_files = []
+    total_batch_bytes = 0
+    for file in files:
+        validated = await DocumentStorageService.read_and_validate_upload(file)
+        total_batch_bytes += len(validated.content)
+        if total_batch_bytes > max_batch_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Total batch upload size exceeds maximum allowed limit.",
+            )
+        validated_files.append(validated)
 
     user_id = str(current_user.id)
     screened_candidates = []
 
-    for file in files:
-        filename = file.filename or "Candidate_Resume.pdf"
-        content = await file.read()
-        if len(content) == 0:
-            continue
+    for validated in validated_files:
+        filename = validated.display_name
+        content = validated.content
 
-        # Save to disk
-        safe_name = f"{uuid.uuid4().hex}_{filename}"
-        file_path = os.path.join(settings.UPLOAD_DIR, safe_name)
-        with open(file_path, "wb") as f:
-            f.write(content)
+        # Save to private storage
+        file_path = DocumentStorageService.save_private_bytes(
+            content=content,
+            category="resumes",
+            ext=validated.ext,
+        )
 
-        # Parse Resume
+        # Parse validated Resume
         try:
-            parsed_data = ResumeParser.parse_file(file_path, file_type=file.content_type)
+            parsed_data = ResumeParser.parse_file(file_path, file_type=validated.mime_type)
         except Exception:
-            # Fallback text parsing
             try:
-                text_content = content.decode("utf-8", errors="ignore")
-                parsed_data = ResumeParser.process_raw_text(text_content, filename)
-            except Exception:
-                continue
+                os.remove(file_path)
+            except OSError:
+                pass
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Failed to parse uploaded resume '{filename}'."
+            )
 
         cand_meta = extract_candidate_meta(parsed_data, filename)
 
@@ -372,7 +389,7 @@ async def screen_batch_resumes(
             file_name=filename,
             file_path=file_path,
             file_size=len(content),
-            file_type=file.content_type or "application/pdf",
+            file_type=validated.mime_type,
             raw_text=parsed_data.get("raw_text", ""),
             parsed_sections=parsed_data.get("parsed_sections", {}),
             formatting_meta={
@@ -675,13 +692,46 @@ def get_candidate_detail(
         experience_match=round(float(str(exp_score)), 1),
         raw_resume=str(r.raw_text or ""),
         parsed_sections=dict(getattr(r, 'parsed_sections', {}) or {}),
-        match_explanation=str(a.summary or f"Candidate scored {a.overall_ats_score} ATS compatibility for {j.title} at {j.company}."),
+        match_explanation=a.summary or f"Candidate scored {a.overall_ats_score} ATS compatibility for {j.title} at {j.company}.",
         missing_skills=missing_skills_data,
         verified_skills=verified_skills_data,
         strengths=list(ai_summary.get("strengths", [])),
         concerns=list(ai_summary.get("concerns", [])),
         scores=[{"category": str(s.category), "score": float(str(s.score)), "status": str(s.status), "explanation": str(s.explanation)} for s in scores],
         created_at=getattr(a, 'created_at', datetime.now(timezone.utc))
+    )
+
+
+# --- CANDIDATE ORIGINAL RESUME DOWNLOAD ---
+@router.get("/candidates/{analysis_id}/resume")
+def download_candidate_resume(
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
+    analysis_id = DocumentStorageService.validate_identifier(analysis_id, "analysis_id")
+    a = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+    if not a:
+        raise HTTPException(status_code=404, detail="Candidate analysis not found")
+    if not a.user_id or str(a.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to download this candidate resume")
+
+    r = db.query(Resume).filter(Resume.id == a.resume_id).first()
+    j = db.query(JobDescription).filter(JobDescription.id == a.job_id).first()
+    if not r or not j:
+        raise HTTPException(status_code=404, detail="Resume or job description missing")
+    if not r.user_id or str(r.user_id) != str(current_user.id) or not j.user_id or str(j.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to download this candidate resume")
+
+    resolved_path = DocumentStorageService.resolve_stored_path(str(r.file_path) if r.file_path else None)
+    if not resolved_path:
+        raise HTTPException(status_code=404, detail="Candidate resume file is not available")
+
+    ext = resolved_path.suffix.lower() or ".pdf"
+    return DocumentStorageService.build_private_file_response(
+        file_path=resolved_path,
+        download_name=r.file_name or r.title or f"candidate_{analysis_id}",
+        ext=ext,
     )
 
 
@@ -693,10 +743,11 @@ def export_candidates_csv(
     current_user: User = Depends(get_current_recruiter)
 ):
     if job_id:
+        job_id = DocumentStorageService.validate_identifier(job_id, "job_id")
         j = db.query(JobDescription).filter(JobDescription.id == job_id).first()
         if not j:
             raise HTTPException(status_code=404, detail="Job opening not found")
-        if str(j.user_id) != str(current_user.id):
+        if not j.user_id or str(j.user_id) != str(current_user.id):
             raise HTTPException(status_code=403, detail="Not authorized to export candidates for this job opening")
     candidates = fetch_ranked_candidates(db=db, job_id=job_id, user_id=str(current_user.id))
     
@@ -708,30 +759,35 @@ def export_candidates_csv(
         "Skill Match", "Experience Match", "Key Strengths", "Key Concerns", "Missing Skills"
     ])
 
+    esc = DocumentStorageService.sanitize_csv_cell
     for c in candidates:
         writer.writerow([
             c.rank,
-            c.candidate_name,
-            c.email,
-            c.phone or "N/A",
-            c.education or "N/A",
-            c.job_title,
-            c.company,
+            esc(c.candidate_name),
+            esc(c.email),
+            esc(c.phone or "N/A"),
+            esc(c.education or "N/A"),
+            esc(c.job_title),
+            esc(c.company),
             f"{c.ats_score:.1f}",
             f"{c.match_score:.1f}",
             f"{c.skill_match:.1f}",
             f"{c.experience_match:.1f}",
-            " | ".join(c.strengths),
-            " | ".join(c.concerns),
-            ", ".join(c.missing_skills[:5])
+            esc(" | ".join(c.strengths)),
+            esc(" | ".join(c.concerns)),
+            esc(", ".join(c.missing_skills[:5]))
         ])
 
     output.seek(0)
     filename = f"ResumeIQ_Candidate_Leaderboard_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+    headers = {
+        "Content-Disposition": f"attachment; filename={filename}",
+        **DocumentStorageService.build_security_headers(),
+    }
     return StreamingResponse(
         io.BytesIO(output.getvalue().encode("utf-8")),
-        media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
     )
 
 # --- EXPORT LEADERBOARD PDF ---
@@ -744,10 +800,11 @@ def export_candidates_pdf(
     job_title = "All Active Openings"
     company = "ResumeIQ Recruiter Portal"
     if job_id:
+        job_id = DocumentStorageService.validate_identifier(job_id, "job_id")
         j = db.query(JobDescription).filter(JobDescription.id == job_id).first()
         if not j:
             raise HTTPException(status_code=404, detail="Job opening not found")
-        if str(j.user_id) != str(current_user.id):
+        if not j.user_id or str(j.user_id) != str(current_user.id):
             raise HTTPException(status_code=403, detail="Not authorized to export candidates for this job opening")
         job_title = str(j.title)
         company = str(j.company)
@@ -755,7 +812,8 @@ def export_candidates_pdf(
     candidates = fetch_ranked_candidates(db=db, job_id=job_id, user_id=str(current_user.id))
 
     cand_dicts = [c.model_dump() for c in candidates]
-    output_path = os.path.join(settings.UPLOAD_DIR, f"recruiter_leaderboard_{uuid.uuid4().hex}.pdf")
+    output_path_obj = DocumentStorageService.new_storage_path(category="exports", ext=".pdf")
+    output_path = str(output_path_obj)
     
     PDFReportService.generate_recruiter_leaderboard_pdf(
         job_title=job_title,
@@ -764,12 +822,19 @@ def export_candidates_pdf(
         output_path=output_path
     )
 
-    if not os.path.exists(output_path):
+    if not output_path_obj.is_file():
         raise HTTPException(status_code=500, detail="Failed to render recruiter PDF report")
 
-    filename = f"ResumeIQ_Candidate_Screening_Report_{datetime.now().strftime('%Y%m%d')}.pdf"
-    return FileResponse(
-        output_path,
-        media_type="application/pdf",
-        filename=filename
+    def _cleanup_export(path: str) -> None:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    filename = f"ResumeIQ_Candidate_Screening_Report_{datetime.now().strftime('%Y%m%d')}"
+    return DocumentStorageService.build_private_file_response(
+        file_path=output_path_obj,
+        download_name=filename,
+        ext=".pdf",
+        background=BackgroundTask(_cleanup_export, output_path),
     )

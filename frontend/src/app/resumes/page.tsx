@@ -13,6 +13,7 @@ import {
   PenTool,
   Copy,
   Trash2,
+  Download,
   Clock,
   Briefcase,
   AlertTriangle,
@@ -65,6 +66,14 @@ export default function ResumeLibraryPage() {
   useEffect(() => {
     loadResumes();
   }, []);
+
+  const handleDownload = async (id: string, fileName: string) => {
+    try {
+      await api.downloadResume(id, fileName);
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Failed to download resume file.');
+    }
+  };
 
   const handleDuplicate = async (id: string, title: string) => {
     try {
@@ -256,6 +265,13 @@ export default function ResumeLibraryPage() {
                       <PenTool className="w-4 h-4 text-zinc-500" />
                     </Link>
                     <button
+                      onClick={() => handleDownload(resume.id, resume.file_name)}
+                      className="p-2 rounded-lg text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 transition-colors"
+                      title="Download original file"
+                    >
+                      <Download className="w-4 h-4 text-zinc-500" />
+                    </button>
+                    <button
                       onClick={() => handleDuplicate(resume.id, resume.title)}
                       className="p-2 rounded-lg text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 transition-colors"
                       title="Duplicate version"
@@ -353,7 +369,7 @@ export default function ResumeLibraryPage() {
                 Upload Resume Version
               </h3>
               <p className="text-xs text-zinc-500 mb-4">
-                Support for PDF (.pdf) and Word documents (.docx).
+                Support for PDF (.pdf), Word (.docx), and text (.txt) documents.
               </p>
 
               <form onSubmit={handleUploadSubmit} className="space-y-4">
@@ -377,7 +393,7 @@ export default function ResumeLibraryPage() {
                   <input
                     type="file"
                     required
-                    accept=".pdf,.docx"
+                    accept=".pdf,.docx,.txt"
                     onChange={(e) => e.target.files && setUploadFile(e.target.files[0])}
                     className="w-full text-xs text-zinc-600 dark:text-zinc-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-900 file:text-white dark:file:bg-zinc-100 dark:file:text-zinc-900"
                   />
