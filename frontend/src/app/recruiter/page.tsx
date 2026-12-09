@@ -2,20 +2,13 @@
 
 import React, { useState, useEffect } from 'react';
 import {
-  Briefcase,
-  Users,
-  FileSearch,
-  BarChart3,
-  Settings,
   Menu,
   X,
   Plus,
   Sparkles,
-  Download,
   ShieldCheck,
-  Search,
-  Bell,
   ArrowLeftRight,
+  AlertCircle,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -39,12 +32,7 @@ import {
   RecruiterJobCreate,
   User as UserType,
 } from '@/types';
-import { api, ApiError } from '@/lib/api';
-import {
-  DEMO_RECRUITER_JOBS,
-  DEMO_RANKED_CANDIDATES,
-  DEMO_CANDIDATE_DETAIL,
-} from '@/lib/demoData';
+import { api, ApiError, isAuthError } from '@/lib/api';
 
 export default function RecruiterPortalPage() {
   const [activeTab, setActiveTab] = useState<RecruiterTab>('jobs');
@@ -56,9 +44,10 @@ export default function RecruiterPortalPage() {
   const [isAuthChecking, setIsAuthChecking] = useState(true);
 
   // Data states
-  const [jobs, setJobs] = useState<RecruiterJob[]>(DEMO_RECRUITER_JOBS);
-  const [candidates, setCandidates] = useState<CandidateRankingItem[]>(DEMO_RANKED_CANDIDATES);
+  const [jobs, setJobs] = useState<RecruiterJob[]>([]);
+  const [candidates, setCandidates] = useState<CandidateRankingItem[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string>('');
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   // Modals
   const [isJobModalOpen, setIsJobModalOpen] = useState(false);
@@ -67,16 +56,29 @@ export default function RecruiterPortalPage() {
   const [exportError, setExportError] = useState<string | null>(null);
 
   const loadRecruiterWorkspace = async () => {
-    const liveJobs = await api.getRecruiterJobs();
-    setJobs(liveJobs);
-    if (liveJobs.length > 0) {
-      setSelectedJobId((prev) => prev || liveJobs[0].id);
-    } else {
-      setSelectedJobId('');
+    setWorkspaceError(null);
+    try {
+      const [liveJobs, liveCandidates] = await Promise.all([
+        api.getRecruiterJobs(),
+        api.getRankedCandidates(),
+      ]);
+      setJobs(liveJobs);
+      if (liveJobs.length > 0) {
+        setSelectedJobId((prev) => prev || liveJobs[0].id);
+      } else {
+        setSelectedJobId('');
+      }
+      setCandidates(liveCandidates);
+    } catch (err) {
+      if (isAuthError(err)) {
+        setUser(null);
+        setIsAuthModalOpen(true);
+        return;
+      }
+      setWorkspaceError(
+        err instanceof Error ? err.message : 'Failed to load recruiter workspace data.'
+      );
     }
-
-    const liveCandidates = await api.getRankedCandidates();
-    setCandidates(liveCandidates);
   };
 
   // Load user & recruiter data on mount
@@ -115,36 +117,36 @@ export default function RecruiterPortalPage() {
 
   // Handlers
   const handleJobCreated = async (jobData: RecruiterJobCreate) => {
+    setWorkspaceError(null);
     try {
       const newJob = await api.createRecruiterJob(jobData);
       setJobs((prev) => [newJob, ...prev]);
       setSelectedJobId(newJob.id);
-    } catch {
-      // Offline fallback
-      const fallbackJob: RecruiterJob = {
-        id: `job-${Date.now()}`,
-        title: jobData.title,
-        company: jobData.company,
-        description: jobData.description,
-        skills: jobData.skills,
-        experience_level: jobData.experience_level,
-        status: 'Active',
-        candidate_count: 0,
-        average_ats_score: 0.0,
-        created_at: new Date().toISOString(),
-      };
-      setJobs((prev) => [fallbackJob, ...prev]);
-      setSelectedJobId(fallbackJob.id);
+    } catch (err) {
+      if (isAuthError(err)) {
+        setUser(null);
+        setIsAuthModalOpen(true);
+        return;
+      }
+      setWorkspaceError(err instanceof Error ? err.message : 'Failed to create job.');
     }
   };
 
   const handleDeleteJob = async (jobId: string) => {
+    setWorkspaceError(null);
     try {
       await api.deleteRecruiterJob(jobId);
-    } catch {}
-    setJobs((prev) => prev.filter((j) => j.id !== jobId));
-    if (selectedJobId === jobId) {
-      setSelectedJobId('');
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      if (selectedJobId === jobId) {
+        setSelectedJobId('');
+      }
+    } catch (err) {
+      if (isAuthError(err)) {
+        setUser(null);
+        setIsAuthModalOpen(true);
+        return;
+      }
+      setWorkspaceError(err instanceof Error ? err.message : 'Failed to delete job.');
     }
   };
 
@@ -170,46 +172,20 @@ export default function RecruiterPortalPage() {
   };
 
   const handleOpenCandidateDetail = async (analysisId: string) => {
+    setWorkspaceError(null);
     try {
       const detail = await api.getCandidateDetail(analysisId);
       setSelectedCandidateDetail(detail);
       setIsDetailModalOpen(true);
-    } catch {
-      // Fallback matching candidate from local list
-      const cand = candidates.find((c) => c.analysis_id === analysisId);
-      if (cand) {
-        setSelectedCandidateDetail({
-          analysis_id: cand.analysis_id,
-          resume_id: cand.resume_id,
-          candidate_name: cand.candidate_name,
-          email: cand.email,
-          phone: cand.phone,
-          education: cand.education,
-          job_title: cand.job_title,
-          company: cand.company,
-          ats_score: cand.ats_score,
-          match_score: cand.match_score,
-          skill_match: cand.skill_match,
-          experience_match: cand.experience_match,
-          raw_resume: DEMO_CANDIDATE_DETAIL.raw_resume,
-          parsed_sections: DEMO_CANDIDATE_DETAIL.parsed_sections,
-          match_explanation: `Candidate ${cand.candidate_name} exhibits an ATS compatibility score of ${cand.ats_score}% and a job match score of ${cand.match_score}% for ${cand.job_title} at ${cand.company}.`,
-          missing_skills: cand.missing_skills || [],
-          verified_skills: cand.verified_skills || [],
-          strengths: cand.strengths || DEMO_CANDIDATE_DETAIL.strengths,
-          concerns: cand.concerns || DEMO_CANDIDATE_DETAIL.concerns,
-          scores: {
-            'ATS Compatibility': cand.ats_score,
-            'Job Match': cand.match_score,
-            'Skills Match': cand.skill_match,
-            'Experience Match': cand.experience_match,
-          },
-          created_at: cand.created_at,
-        });
-      } else {
-        setSelectedCandidateDetail(DEMO_CANDIDATE_DETAIL);
+    } catch (err) {
+      if (isAuthError(err)) {
+        setUser(null);
+        setIsAuthModalOpen(true);
+        return;
       }
-      setIsDetailModalOpen(true);
+      setWorkspaceError(
+        err instanceof Error ? err.message : 'Failed to load candidate dossier.'
+      );
     }
   };
 
@@ -317,9 +293,15 @@ export default function RecruiterPortalPage() {
 
         {/* Tab View Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          {exportError && (
-            <div className="mb-4 p-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
-              {exportError}
+          {isAuthChecking && (
+            <div className="mb-4 p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-zinc-500">
+              Verifying recruiter credentials...
+            </div>
+          )}
+          {(workspaceError || exportError) && (
+            <div className="mb-4 p-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{workspaceError || exportError}</span>
             </div>
           )}
           {activeTab === 'jobs' && (
@@ -383,6 +365,23 @@ export default function RecruiterPortalPage() {
         isOpen={isDetailModalOpen}
         onClose={() => setIsDetailModalOpen(false)}
         onExportPdf={handleExportPdf}
+        onDownloadResume={async () => {
+          if (!selectedCandidateDetail?.analysis_id) return;
+          setExportError(null);
+          try {
+            await api.downloadRecruiterCandidateResume(
+              selectedCandidateDetail.analysis_id,
+              `${selectedCandidateDetail.candidate_name.replace(/\s+/g, '_')}_resume.pdf`
+            );
+          } catch (err: unknown) {
+            if (isAuthError(err)) {
+              setUser(null);
+              setIsAuthModalOpen(true);
+            } else {
+              setExportError(err instanceof Error ? err.message : 'Failed to download candidate resume.');
+            }
+          }
+        }}
       />
 
       <RecruiterAuthModal

@@ -12,29 +12,41 @@ import {
   Sparkles,
   Building,
   AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { Analysis } from '@/types';
-import { DEMO_ANALYSIS } from '@/lib/demoData';
 import { formatDate } from '@/lib/utils';
 
 export default function ReportsPage() {
-  const [analyses, setAnalyses] = useState<Analysis[]>([DEMO_ANALYSIS]);
+  const [analyses, setAnalyses] = useState<Analysis[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    async function loadReports() {
-      try {
-        const list = await api.getAllAnalyses();
-        setAnalyses(list.length > 0 ? list : [DEMO_ANALYSIS]);
-      } catch {
-        setAnalyses([DEMO_ANALYSIS]);
-      } finally {
-        setLoading(false);
+  const loadReports = async () => {
+    setLoading(true);
+    setLoadError(null);
+    setAuthRequired(false);
+    try {
+      const list = await api.getAllAnalyses();
+      setAnalyses(list);
+    } catch (err: unknown) {
+      setAnalyses([]);
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthRequired(true);
+        setLoadError('Sign in to view and download your ATS audit reports.');
+      } else {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load reports.');
       }
+    } finally {
+      setLoading(false);
     }
+  };
+
+  useEffect(() => {
     loadReports();
   }, []);
 
@@ -86,7 +98,51 @@ export default function ReportsPage() {
           </div>
         )}
 
-        {/* Reports Grid */}
+        {/* Reports Grid / Loading / Error / Empty */}
+        {loading ? (
+          <div className="py-20 flex flex-col items-center justify-center text-center space-y-3">
+            <RefreshCw className="w-7 h-7 text-indigo-600 animate-spin" />
+            <p className="text-xs text-zinc-500">Loading your ATS audit reports...</p>
+          </div>
+        ) : loadError ? (
+          <div className="py-12 px-6 rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20 text-center space-y-3">
+            <AlertCircle className="w-7 h-7 text-rose-500 mx-auto" />
+            <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+              {authRequired ? 'Authentication Required' : 'Failed to Load Reports'}
+            </h3>
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">{loadError}</p>
+            {authRequired ? (
+              <Link
+                href="/login"
+                className="inline-flex px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
+              >
+                Sign In
+              </Link>
+            ) : (
+              <button
+                onClick={loadReports}
+                className="inline-flex px-4 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        ) : analyses.length === 0 ? (
+          <div className="py-16 px-6 rounded-2xl border-2 border-dashed border-zinc-200 dark:border-zinc-800 text-center space-y-3">
+            <FileCheck2 className="w-8 h-8 text-zinc-400 mx-auto" />
+            <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">No Audit Reports Yet</h3>
+            <p className="text-xs text-zinc-500 max-w-sm mx-auto">
+              Run a resume analysis against a target job description to generate a downloadable PDF scorecard.
+            </p>
+            <Link
+              href="/analyze"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Run Analysis</span>
+            </Link>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {analyses.map((report) => (
             <div
@@ -167,6 +223,7 @@ export default function ReportsPage() {
             </div>
           ))}
         </div>
+        )}
       </div>
     </DashboardLayout>
   );

@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import {
   Settings,
@@ -8,25 +9,57 @@ import {
   Key,
   CreditCard,
   Bell,
-  Check,
   ShieldCheck,
-  Sparkles,
+  AlertCircle,
 } from 'lucide-react';
+import { api, isAuthError } from '@/lib/api';
+import { BillingOverview, User as UserType } from '@/types';
+
+type SettingsTab = 'profile' | 'api' | 'billing' | 'preferences';
+
+const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: typeof User }> = [
+  { id: 'profile', label: 'Profile', icon: User },
+  { id: 'api', label: 'AI Configuration', icon: Key },
+  { id: 'billing', label: 'Billing & Plan', icon: CreditCard },
+  { id: 'preferences', label: 'ATS Preferences', icon: Bell },
+];
 
 export default function SettingsPage() {
-  const [activeTab, setActiveTab] = useState<'profile' | 'api' | 'billing' | 'preferences'>('profile');
-  const [fullName, setFullName] = useState('Alex Rivera');
-  const [email, setEmail] = useState('alex.rivera@example.com');
-  const [targetIndustry, setTargetIndustry] = useState('FinTech & Cloud Infrastructure');
+  const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
+  const [user, setUser] = useState<UserType | null>(null);
+  const [billing, setBilling] = useState<BillingOverview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+
   const [geminiKey, setGeminiKey] = useState('');
   const [strictness, setStrictness] = useState('standard');
-  const [savedSuccess, setSavedSuccess] = useState(false);
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 2500);
-  };
+  useEffect(() => {
+    async function loadAccount() {
+      setLoading(true);
+      setLoadError(null);
+      setAuthRequired(false);
+      try {
+        const [me, billingOverview] = await Promise.all([
+          api.getMe(),
+          api.getBillingOverview().catch(() => null),
+        ]);
+        setUser(me);
+        setBilling(billingOverview);
+      } catch (err) {
+        if (isAuthError(err)) {
+          setAuthRequired(true);
+          setLoadError('Sign in required to view your account settings.');
+        } else {
+          setLoadError(err instanceof Error ? err.message : 'Failed to load account settings.');
+        }
+      } finally {
+        setLoading(false);
+      }
+    }
+    loadAccount();
+  }, []);
 
   return (
     <DashboardLayout>
@@ -38,30 +71,42 @@ export default function SettingsPage() {
               <span>Account Settings</span>
             </h1>
             <p className="text-xs text-zinc-500 mt-1">
-              Configure profile information, AI provider keys, ATS preferences, and billing.
+              View your authenticated account profile, subscription status, and platform availability.
             </p>
           </div>
-
-          {savedSuccess && (
-            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-              <Check className="w-4 h-4" /> Preferences Saved
-            </span>
-          )}
         </div>
 
+        {loading && (
+          <div className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-zinc-500">
+            Loading account details...
+          </div>
+        )}
+
+        {!loading && loadError && (
+          <div className="p-5 rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-rose-700 dark:text-rose-300">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{loadError}</span>
+            </div>
+            {authRequired && (
+              <Link
+                href="/login"
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                Sign In
+              </Link>
+            )}
+          </div>
+        )}
+
         {/* Tab Buttons */}
-        <div className="flex items-center gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-2 text-xs font-semibold">
-          {[
-            { id: 'profile', label: 'Profile', icon: User },
-            { id: 'api', label: 'AI Configuration', icon: Key },
-            { id: 'billing', label: 'Billing & Plan', icon: CreditCard },
-            { id: 'preferences', label: 'ATS Preferences', icon: Bell },
-          ].map((t) => {
+        <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-2 text-xs font-semibold">
+          {SETTINGS_TABS.map((t) => {
             const Icon = t.icon;
             return (
               <button
                 key={t.id}
-                onClick={() => setActiveTab(t.id as any)}
+                onClick={() => setActiveTab(t.id)}
                 className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition-all ${
                   activeTab === t.id
                     ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-bold'
@@ -76,11 +121,16 @@ export default function SettingsPage() {
         </div>
 
         {/* Profile Tab */}
-        {activeTab === 'profile' && (
-          <form onSubmit={handleSave} className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-4">
-            <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 pb-2 border-b border-zinc-100 dark:border-zinc-800">
-              Personal Profile
-            </h3>
+        {activeTab === 'profile' && user && (
+          <div className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-zinc-100 dark:border-zinc-800">
+              <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                Personal Profile
+              </h3>
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                {user.is_recruiter ? 'Recruiter Account' : 'Candidate Account'}
+              </span>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -89,9 +139,9 @@ export default function SettingsPage() {
                 </label>
                 <input
                   type="text"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  readOnly
+                  value={user.full_name || 'Not set'}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/60 text-zinc-700 dark:text-zinc-300"
                 />
               </div>
 
@@ -101,132 +151,104 @@ export default function SettingsPage() {
                 </label>
                 <input
                   type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  readOnly
+                  value={user.email}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/60 text-zinc-700 dark:text-zinc-300"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                Target Industry & Technical Domain
-              </label>
-              <input
-                type="text"
-                value={targetIndustry}
-                onChange={(e) => setTargetIndustry(e.target.value)}
-                placeholder="e.g. Distributed Systems, FinTech, Machine Learning"
-                className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              />
-            </div>
-
-            <div className="pt-4 flex justify-end">
-              <button
-                type="submit"
-                className="px-5 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity"
-              >
-                Save Changes
-              </button>
-            </div>
-          </form>
+            <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl px-3 py-2">
+              Profile updates are currently unavailable in the backend API (coming soon).
+            </p>
+          </div>
         )}
 
         {/* AI Configuration Tab */}
         {activeTab === 'api' && (
-          <form onSubmit={handleSave} className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-4">
+          <div className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-4">
             <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 pb-2 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
               <span>Google Gemini API Configuration</span>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5" /> System Engine Ready
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" /> Coming Soon
               </span>
             </h3>
 
             <p className="text-xs text-zinc-500 leading-relaxed">
-              ResumeIQ AI includes built-in AI models for scoring and bullet improvements. You can optionally supply your own Gemini API key for dedicated rate limits.
+              Per-user BYO Gemini API key storage is not yet supported by the backend server. AI features use server-configured credentials where available.
             </p>
 
             <div>
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                Gemini API Key (Optional)
+                Gemini API Key (Unavailable)
               </label>
               <input
                 type="password"
+                disabled
                 value={geminiKey}
                 onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder="AIzaSy..."
-                className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                placeholder="Not currently configurable via client"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800/50 text-zinc-500 cursor-not-allowed"
               />
-              <span className="text-[11px] text-zinc-400 mt-1 block">
-                Never shared publicly. Encrypted in your local profile session.
-              </span>
             </div>
-
-            <div className="pt-4 flex justify-end">
-              <button
-                type="submit"
-                className="px-5 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity"
-              >
-                Save API Key
-              </button>
-            </div>
-          </form>
+          </div>
         )}
 
         {/* Billing Tab */}
-        {activeTab === 'billing' && (
+        {activeTab === 'billing' && user && (
           <div className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-5">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-100 dark:border-zinc-800">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                   Current Membership
                 </span>
-                <h3 className="text-lg font-extrabold text-zinc-900 dark:text-zinc-100">
-                  Pro Plan ($19 / month)
+                <h3 className="text-lg font-extrabold text-zinc-900 dark:text-zinc-100 capitalize">
+                  {billing?.current_plan || user.plan || 'free'} Plan
                 </h3>
               </div>
-              <span className="px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                Active
+              <span className="px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-zinc-100 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
+                {billing?.subscription?.status || 'active'}
               </span>
             </div>
 
-            <p className="text-xs text-zinc-500 leading-relaxed">
-              Your next billing cycle is scheduled for next month. You have unlimited ATS scans and full AI bullet optimization enabled.
-            </p>
+            {billing && (
+              <p className="text-xs text-zinc-500 leading-relaxed">
+                Monthly analyses used: {billing.usage.analyses_used} /{' '}
+                {billing.usage.max_analyses === -1 ? 'Unlimited' : billing.usage.max_analyses}.
+              </p>
+            )}
 
             <div className="pt-3 flex items-center gap-3">
-              <button
-                type="button"
+              <Link
+                href="/billing"
                 className="px-4 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity"
               >
-                Manage Payment Method
-              </button>
-              <button
-                type="button"
-                className="px-4 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-              >
-                Cancel Subscription
-              </button>
+                Open Billing &amp; Subscription
+              </Link>
             </div>
           </div>
         )}
 
         {/* Preferences Tab */}
         {activeTab === 'preferences' && (
-          <form onSubmit={handleSave} className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-4">
-            <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 pb-2 border-b border-zinc-100 dark:border-zinc-800">
-              ATS Audit Engine Strictness
-            </h3>
+          <div className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-zinc-100 dark:border-zinc-800">
+              <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                ATS Audit Engine Strictness
+              </h3>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                Coming Soon
+              </span>
+            </div>
 
-            <div className="space-y-3">
+            <div className="space-y-3 opacity-75">
               {[
-                { id: 'standard', title: 'Standard Industry Benchmark', desc: 'Calibrated against modern enterprise ATS platforms (Greenhouse, Lever, Workday).' },
-                { id: 'strict', title: 'Strict Tier (Fortune 500 & Government)', desc: 'Penalizes any layout anomaly, graphics, or nested table structure heavily.' },
-                { id: 'startup', title: 'Startup & High-Growth Relaxed', desc: 'Prioritizes raw tech stack overlap and github project links.' },
+                { id: 'standard', title: 'Standard Industry Benchmark', desc: 'Default scoring profile currently applied across all server evaluations.' },
+                { id: 'strict', title: 'Strict Tier (Unavailable)', desc: 'Custom per-user scoring strictness presets are not yet implemented in the backend.' },
               ].map((lvl) => (
                 <label
                   key={lvl.id}
-                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                  className={`flex items-start gap-3 p-3.5 rounded-xl border ${
                     strictness === lvl.id
                       ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/30'
                       : 'border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800'
@@ -236,6 +258,7 @@ export default function SettingsPage() {
                     type="radio"
                     name="strictness"
                     value={lvl.id}
+                    disabled
                     checked={strictness === lvl.id}
                     onChange={(e) => setStrictness(e.target.value)}
                     className="mt-1"
@@ -247,16 +270,7 @@ export default function SettingsPage() {
                 </label>
               ))}
             </div>
-
-            <div className="pt-4 flex justify-end">
-              <button
-                type="submit"
-                className="px-5 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity"
-              >
-                Save Preferences
-              </button>
-            </div>
-          </form>
+          </div>
         )}
       </div>
     </DashboardLayout>

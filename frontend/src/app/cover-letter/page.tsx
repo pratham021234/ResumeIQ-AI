@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import {
   Mail,
@@ -8,42 +9,70 @@ import {
   Copy,
   Check,
   Download,
-  RotateCcw,
   Briefcase,
   Building,
   Sliders,
+  AlertCircle,
+  FileText,
 } from 'lucide-react';
-import { api } from '@/lib/api';
-
-const DEFAULT_COVER_LETTER = `Dear Hiring Team at Stripe,
-
-I am writing to express my strong interest in the Senior Backend Engineer position at Stripe. With 6+ years of experience designing scalable distributed microservices, optimizing low-latency database architectures, and deploying cloud infrastructure on AWS, I am excited about the opportunity to contribute to Stripe's mission-critical global payments infrastructure.
-
-At CloudScale Technologies, I architected and deployed asynchronous REST services using FastAPI and PostgreSQL that reliably process 5M+ daily requests with sub-45ms p99 latency. By introducing distributed caching with Redis and containerizing legacy monoliths via Kubernetes, our engineering team reduced primary database load by 42% and enhanced deployment velocity 4-fold.
-
-Stripe's engineering rigor and commitment to developer velocity deeply align with my technical values. I welcome the opportunity to discuss how my background in distributed systems and API performance can benefit your team.
-
-Sincerely,
-Alex Rivera
-(415) 890-2341 • alex.rivera@example.com`;
+import { api, ApiError, isAuthError } from '@/lib/api';
+import { CoverLetter, Resume } from '@/types';
 
 export default function CoverLetterPage() {
-  const [jobTitle, setJobTitle] = useState('Senior Backend Engineer');
-  const [company, setCompany] = useState('Stripe');
-  const [jobDescription, setJobDescription] = useState(
-    'Stripe is looking for a Senior Backend Engineer to join our Core Infrastructure and Payments Platform team. You will design, build, and maintain mission-critical distributed systems and high-availability APIs in Python/Go, PostgreSQL, and AWS.'
-  );
+  const [resumes, setResumes] = useState<Resume[]>([]);
+  const [selectedResumeId, setSelectedResumeId] = useState('');
+  const [savedLetters, setSavedLetters] = useState<CoverLetter[]>([]);
+  const [jobTitle, setJobTitle] = useState('');
+  const [company, setCompany] = useState('');
+  const [jobDescription, setJobDescription] = useState('');
   const [tone, setTone] = useState<'Professional' | 'Confident' | 'Conversational'>('Professional');
   const [length, setLength] = useState<'Short' | 'Standard' | 'Detailed'>('Standard');
 
-  const [coverLetterContent, setCoverLetterContent] = useState(DEFAULT_COVER_LETTER);
+  const [coverLetterContent, setCoverLetterContent] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+
+  useEffect(() => {
+    async function loadInitialData() {
+      try {
+        const [resumeList, letters] = await Promise.all([
+          api.getResumes(),
+          api.getCoverLetters(),
+        ]);
+        setResumes(resumeList);
+        setSavedLetters(letters);
+        if (resumeList.length > 0) {
+          setSelectedResumeId(resumeList[0].id);
+        }
+      } catch (err) {
+        if (isAuthError(err)) {
+          setErrorStatus(401);
+          setErrorMsg('Sign in required to load your resumes and generate cover letters.');
+        } else if (err instanceof Error) {
+          setErrorMsg(err.message);
+        }
+      }
+    }
+    loadInitialData();
+  }, []);
 
   const handleGenerate = async () => {
+    if (!jobTitle.trim() || !company.trim()) {
+      setErrorStatus(null);
+      setErrorMsg('Please provide both a target position and company name.');
+      return;
+    }
+
     setLoading(true);
+    setErrorMsg(null);
+    setErrorStatus(null);
     try {
+      const selectedResume = resumes.find((r) => r.id === selectedResumeId);
       const res = await api.generateCoverLetter({
+        resume_id: selectedResumeId || undefined,
+        resume_text: selectedResume?.raw_text || undefined,
         job_title: jobTitle,
         company,
         job_description: jobDescription,
@@ -51,9 +80,14 @@ export default function CoverLetterPage() {
         length,
       });
       setCoverLetterContent(res.content);
-    } catch {
-      // Fallback
-      setCoverLetterContent(DEFAULT_COVER_LETTER);
+      setSavedLetters((prev) => [res, ...prev.filter((item) => item.id !== res.id)]);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to generate cover letter.');
+      }
     } finally {
       setLoading(false);
     }
@@ -92,7 +126,8 @@ export default function CoverLetterPage() {
           <div className="flex items-center gap-2">
             <button
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 transition-colors shadow-xs"
+              disabled={!coverLetterContent.trim()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 transition-colors shadow-xs disabled:opacity-50"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copied ? 'Copied!' : 'Copy to Clipboard'}</span>
@@ -100,13 +135,33 @@ export default function CoverLetterPage() {
 
             <button
               onClick={handleDownloadTxt}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity shadow-xs"
+              disabled={!coverLetterContent.trim()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity shadow-xs disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export Letter</span>
             </button>
           </div>
         </div>
+
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            {errorStatus === 401 && (
+              <Link href="/login" className="font-bold underline">
+                Sign In
+              </Link>
+            )}
+            {errorStatus === 403 && (
+              <Link href="/billing?plan=pro" className="font-bold underline">
+                Upgrade Plan
+              </Link>
+            )}
+          </div>
+        )}
 
         {/* 2 Column Form & Preview */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -116,6 +171,25 @@ export default function CoverLetterPage() {
               <Sliders className="w-4 h-4 text-indigo-500" />
               <span>Target Role & Tone Settings</span>
             </h3>
+
+            <div>
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1 flex items-center gap-1">
+                <FileText className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Source Resume</span>
+              </label>
+              <select
+                value={selectedResumeId}
+                onChange={(e) => setSelectedResumeId(e.target.value)}
+                className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              >
+                <option value="">No resume selected</option>
+                {resumes.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.title || r.file_name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
             <div>
               <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1 flex items-center gap-1">
@@ -230,8 +304,29 @@ export default function CoverLetterPage() {
               rows={18}
               value={coverLetterContent}
               onChange={(e) => setCoverLetterContent(e.target.value)}
+              placeholder="Fill in your target role and click Generate Tailored Cover Letter to create a draft..."
               className="w-full p-4 text-xs font-mono rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/40 dark:bg-zinc-950/40 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 leading-relaxed resize-y"
             />
+
+            {savedLetters.length > 0 && (
+              <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 space-y-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                  Saved Cover Letters ({savedLetters.length})
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {savedLetters.slice(0, 6).map((letter) => (
+                    <button
+                      key={letter.id}
+                      type="button"
+                      onClick={() => setCoverLetterContent(letter.content)}
+                      className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 hover:border-indigo-500 transition-colors"
+                    >
+                      {letter.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

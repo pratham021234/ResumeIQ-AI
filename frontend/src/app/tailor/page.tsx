@@ -32,9 +32,9 @@ import {
   PenTool,
   Save,
 } from 'lucide-react';
-import { api } from '@/lib/api';
-import { Resume, ResumeTailorResponse, TailorChangeItem } from '@/types';
-import { TAILOR_PRESETS, DEMO_TAILOR_RESPONSE } from '@/lib/demoData';
+import { api, ApiError, isAuthError } from '@/lib/api';
+import { Resume, ResumeTailorResponse } from '@/types';
+import { TAILOR_PRESETS } from '@/lib/demoData';
 
 function TailorPageContent() {
   const searchParams = useSearchParams();
@@ -45,19 +45,20 @@ function TailorPageContent() {
   // Form State
   const [resumes, setResumes] = useState<Resume[]>([]);
   const [selectedResumeId, setSelectedResumeId] = useState<string>(prefillResumeId || '');
-  const [jobTitle, setJobTitle] = useState<string>(prefillJobTitle || TAILOR_PRESETS[0].job_title);
-  const [company, setCompany] = useState<string>(prefillCompany || TAILOR_PRESETS[0].company);
-  const [jobDescription, setJobDescription] = useState<string>(TAILOR_PRESETS[0].job_description);
-  const [resumeText, setResumeText] = useState<string>(TAILOR_PRESETS[0].sample_resume);
+  const [jobTitle, setJobTitle] = useState<string>(prefillJobTitle);
+  const [company, setCompany] = useState<string>(prefillCompany);
+  const [jobDescription, setJobDescription] = useState<string>('');
+  const [resumeText, setResumeText] = useState<string>('');
 
   // Tailor Results State
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
-  const [tailorResult, setTailorResult] = useState<ResumeTailorResponse | null>(DEMO_TAILOR_RESPONSE);
+  const [tailorResult, setTailorResult] = useState<ResumeTailorResponse | null>(null);
   const [activeCategory, setActiveCategory] = useState<string>('All');
   const [viewMode, setViewMode] = useState<'split' | 'tailored' | 'original'>('split');
   const [copied, setCopied] = useState<boolean>(false);
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
   // Load user resumes on mount
   useEffect(() => {
@@ -69,10 +70,18 @@ function TailorPageContent() {
           const match = list.find((r) => r.id === prefillResumeId);
           if (match && match.raw_text) {
             setResumeText(match.raw_text);
+          } else {
+            const fetched = await api.getResume(prefillResumeId);
+            if (fetched.raw_text) {
+              setResumeText(fetched.raw_text);
+            }
           }
         }
       } catch (err) {
-        console.warn('Could not load resumes, using defaults:', err);
+        if (isAuthError(err)) {
+          setErrorStatus(401);
+          setErrorMsg('Sign in required to load your resume library and generate tailored versions.');
+        }
       }
     }
     loadResumes();
@@ -93,15 +102,18 @@ function TailorPageContent() {
   // Handle Tailoring Execution
   const handleGenerateTailored = async () => {
     if (!jobTitle.trim() || !company.trim() || !jobDescription.trim()) {
+      setErrorStatus(null);
       setErrorMsg('Please enter job title, company, and target job description.');
       return;
     }
     if (!resumeText.trim()) {
+      setErrorStatus(null);
       setErrorMsg('Please select or paste your existing resume.');
       return;
     }
 
     setErrorMsg(null);
+    setErrorStatus(null);
     setIsGenerating(true);
     setSavedSuccess(false);
 
@@ -114,10 +126,13 @@ function TailorPageContent() {
         job_description: jobDescription,
       });
       setTailorResult(response);
-    } catch (err: any) {
-      console.error('Tailor error:', err);
-      setErrorMsg(err?.message || 'Failed to tailor resume. Loaded demo preview.');
-      setTailorResult(DEMO_TAILOR_RESPONSE);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to tailor resume.');
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -209,9 +224,21 @@ function TailorPageContent() {
         </div>
 
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            {errorStatus === 401 && (
+              <Link href="/login" className="font-bold underline">
+                Sign In
+              </Link>
+            )}
+            {errorStatus === 403 && (
+              <Link href="/billing?plan=pro" className="font-bold underline">
+                Upgrade Plan
+              </Link>
+            )}
           </div>
         )}
 
@@ -322,6 +349,18 @@ function TailorPageContent() {
           </button>
         </div>
       </div>
+
+      {!tailorResult && !isGenerating && (
+        <div className="p-10 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center space-y-2">
+          <Wand2 className="w-8 h-8 text-indigo-500 mx-auto" />
+          <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+            Ready to Generate Your Tailored Resume
+          </h3>
+          <p className="text-xs text-zinc-500 max-w-md mx-auto">
+            Select a resume from your library or paste resume text above, add the target role details, and click Generate Tailored Version.
+          </p>
+        </div>
+      )}
 
       {tailorResult && (
         <>

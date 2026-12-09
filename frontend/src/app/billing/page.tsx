@@ -4,7 +4,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
-import { api } from '@/lib/api';
+import { api, ApiError, isAuthError } from '@/lib/api';
 import {
   BillingOverview,
   BillingPlan,
@@ -61,6 +61,8 @@ function BillingContent() {
 
   const [overview, setOverview] = useState<BillingOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState<'stripe' | 'razorpay'>('stripe');
 
@@ -70,13 +72,13 @@ function BillingContent() {
   const [checkoutSession, setCheckoutSession] = useState<CheckoutSessionResponse | null>(null);
   const [checkoutStep, setCheckoutStep] = useState<'form' | 'processing' | 'success'>('form');
   const [cardDetails, setCardDetails] = useState({
-    number: '4242 •••• •••• 4242',
-    exp: '12/28',
-    cvc: '888',
-    name: 'Alex Rivera',
+    number: '',
+    exp: '',
+    cvc: '',
+    name: '',
   });
   const [upiDetails, setUpiDetails] = useState({
-    vpa: 'alexrivera@okhdfcbank',
+    vpa: '',
     app: 'Google Pay / PhonePe',
   });
 
@@ -106,10 +108,18 @@ function BillingContent() {
   const loadBillingData = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
+      setAuthRequired(false);
       const data = await api.getBillingOverview();
       setOverview(data);
-    } catch (err: any) {
-      console.error('Failed to load billing overview:', err);
+    } catch (err) {
+      setOverview(null);
+      if (isAuthError(err)) {
+        setAuthRequired(true);
+        setLoadError('Sign in required to view billing details and manage your subscription.');
+      } else {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load billing overview.');
+      }
     } finally {
       setLoading(false);
     }
@@ -179,15 +189,16 @@ function BillingContent() {
     }
   };
 
-  const handleDowngrade = async (planId: string) => {
+  const handleDowngrade = async () => {
     try {
       setActionLoading(true);
-      const res = await api.downgradeSubscription(planId);
+      const res = await api.downgradeSubscription();
       setDowngradeModalOpen(false);
       await loadBillingData();
-      showNotification('success', res.message || `Switched plan to ${planId.toUpperCase()}.`);
-    } catch (err: any) {
-      showNotification('error', err?.message || 'Failed to downgrade plan.');
+      showNotification('success', res.message || 'Downgraded subscription to Free plan.');
+    } catch (err) {
+      const msg = err instanceof ApiError || err instanceof Error ? err.message : 'Failed to downgrade plan.';
+      showNotification('error', msg);
     } finally {
       setActionLoading(false);
     }
@@ -252,6 +263,52 @@ function BillingContent() {
   const isFreePlan = overview?.current_plan === 'free';
   const isProPlan = overview?.current_plan === 'pro';
   const isRecruiterPlan = overview?.current_plan === 'recruiter';
+
+  if (loading && !overview) {
+    return (
+      <DashboardLayout>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 text-center text-xs text-zinc-500">
+          Loading subscription and billing overview...
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  if (loadError && !overview) {
+    return (
+      <DashboardLayout>
+        <div className="max-w-2xl mx-auto px-4 py-12">
+          <div className="p-6 rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                  {authRequired ? 'Sign In Required' : 'Unable to Load Billing Data'}
+                </h2>
+                <p className="text-xs text-rose-700 dark:text-rose-300 mt-1">{loadError}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              {authRequired && (
+                <Link
+                  href="/login"
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                >
+                  Sign In
+                </Link>
+              )}
+              <button
+                onClick={loadBillingData}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200"
+              >
+                Retry
+              </button>
+            </div>
+          </div>
+        </div>
+      </DashboardLayout>
+    );
+  }
 
   return (
     <DashboardLayout>
@@ -923,7 +980,7 @@ function BillingContent() {
                             number: '4242 •••• •••• 4242',
                             exp: '12/28',
                             cvc: '888',
-                            name: 'Alex Rivera',
+                            name: 'Test Cardholder',
                           })
                         }
                         className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
@@ -1070,12 +1127,12 @@ function BillingContent() {
             </div>
             <div>
               <h3 className="text-base font-bold text-zinc-900 dark:text-white">
-                Downgrade to {targetDowngradePlan.toUpperCase()} Plan?
+                Downgrade to Free Plan?
               </h3>
               <p className="text-xs text-zinc-500 mt-1">
                 {targetDowngradePlan === 'free'
                   ? 'Your account will be restricted to 3 analyses per month, and premium features (Resume Tailor, Cover Letter, Recruiter Dashboard) will be locked.'
-                  : `Your account will be switched to ${targetDowngradePlan.toUpperCase()} at the start of your next billing cycle.`}
+                  : `Your paid subscription will be canceled and downgraded to Free (${targetDowngradePlan.toUpperCase()} tier selection is not separately scheduled).`}
               </p>
             </div>
             <div className="pt-2 flex items-center gap-2">
@@ -1086,7 +1143,7 @@ function BillingContent() {
                 Keep Current Plan
               </button>
               <button
-                onClick={() => handleDowngrade(targetDowngradePlan)}
+                onClick={handleDowngrade}
                 disabled={actionLoading}
                 className="flex-1 py-2 rounded-xl text-xs font-bold bg-amber-600 text-white hover:bg-amber-700 transition-colors"
               >

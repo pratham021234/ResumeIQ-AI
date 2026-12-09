@@ -31,11 +31,12 @@ export const JobsView: React.FC<JobsViewProps> = ({
   onDeleteJob,
 }) => {
   const totalCandidates = jobs.reduce((acc, j) => acc + (j.candidate_count || 0), 0);
+  const scoredJobs = jobs.filter((j) => (j.average_ats_score || 0) > 0);
   const avgAtsScore =
-    jobs.length > 0
+    scoredJobs.length > 0
       ? (
-          jobs.reduce((acc, j) => acc + (j.average_ats_score || 0), 0) /
-          jobs.filter((j) => (j.average_ats_score || 0) > 0).length || 80.5
+          scoredJobs.reduce((acc, j) => acc + (j.average_ats_score || 0), 0) /
+          scoredJobs.length
         ).toFixed(1)
       : '0.0';
 
@@ -210,11 +211,11 @@ export const JobsView: React.FC<JobsViewProps> = ({
                         {job.candidate_count || 0}
                       </span>
                     </div>
-                    {(job.average_ats_score || 0) > 0 && (
+                    {(job.average_ats_score ?? 0) > 0 && (
                       <div>
                         <span className="text-zinc-400 text-[10px] block">Avg ATS</span>
                         <span className="font-bold text-purple-600 dark:text-purple-400">
-                          {job.average_ats_score.toFixed(1)}%
+                          {(job.average_ats_score ?? 0).toFixed(1)}%
                         </span>
                       </div>
                     )}

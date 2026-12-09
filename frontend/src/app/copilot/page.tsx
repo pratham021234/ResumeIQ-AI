@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import {
   Bot,
@@ -8,10 +9,8 @@ import {
   Layers,
   BarChart3,
   Search,
-  Filter,
   CheckCircle2,
   ChevronDown,
-  Download,
   Star,
   ArrowRight,
   TrendingUp,
@@ -19,35 +18,30 @@ import {
   Users,
   ShieldCheck,
   RefreshCw,
-  SlidersHorizontal,
   Building2,
   FileSpreadsheet,
-  Check,
-  Briefcase,
+  AlertCircle,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { sanitizeCsvCell } from '@/lib/utils';
 import {
   CopilotCandidate,
   CopilotEvaluation,
   CopilotJobSummary,
   CopilotAnalytics,
 } from '@/types';
-import {
-  DEMO_COPILOT_JOBS,
-  DEMO_COPILOT_CANDIDATES,
-  DEMO_COPILOT_EVALUATION,
-  DEMO_COPILOT_ANALYTICS,
-} from '@/lib/demoData';
 import { CandidateEvaluationModal } from '@/components/copilot/CandidateEvaluationModal';
 import { CopilotAnalyticsView } from '@/components/copilot/CopilotAnalyticsView';
 
 export default function CopilotPage() {
   const [activeTab, setActiveTab] = useState<'pipeline' | 'analytics' | 'architecture'>('pipeline');
-  const [jobs, setJobs] = useState<CopilotJobSummary[]>(DEMO_COPILOT_JOBS);
+  const [jobs, setJobs] = useState<CopilotJobSummary[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string>('all');
-  const [candidates, setCandidates] = useState<CopilotCandidate[]>(DEMO_COPILOT_CANDIDATES);
-  const [analytics, setAnalytics] = useState<CopilotAnalytics>(DEMO_COPILOT_ANALYTICS);
+  const [candidates, setCandidates] = useState<CopilotCandidate[]>([]);
+  const [analytics, setAnalytics] = useState<CopilotAnalytics | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -62,9 +56,21 @@ export default function CopilotPage() {
   const [batchSuccessMsg, setBatchSuccessMsg] = useState<string | null>(null);
 
   // Load jobs & candidates
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setIsLoading(true);
+    setErrorMsg(null);
+    setErrorStatus(null);
     try {
+      const me = await api.getMe();
+      if (!me.is_recruiter) {
+        setErrorStatus(403);
+        setErrorMsg('Recruiter account authorization is required to access AI Hiring Copilot.');
+        setJobs([]);
+        setCandidates([]);
+        setAnalytics(null);
+        return;
+      }
+
       const [jobsData, candidatesData, analyticsData] = await Promise.all([
         api.getCopilotJobs(),
         api.getCopilotCandidates({
@@ -77,67 +83,65 @@ export default function CopilotPage() {
         api.getCopilotAnalytics(selectedJobId === 'all' ? undefined : selectedJobId),
       ]);
 
-      if (jobsData && jobsData.length > 0) setJobs(jobsData);
-      if (candidatesData && candidatesData.length > 0) setCandidates(candidatesData);
-      if (analyticsData) setAnalytics(analyticsData);
+      setJobs(jobsData);
+      setCandidates(candidatesData);
+      setAnalytics(analyticsData);
     } catch (err) {
-      console.warn('Failed to fetch copilot data from API, using demo fallback:', err);
-      setJobs(DEMO_COPILOT_JOBS);
-      setCandidates(DEMO_COPILOT_CANDIDATES);
-      setAnalytics(DEMO_COPILOT_ANALYTICS);
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load Hiring Copilot data.');
+      }
+      setJobs([]);
+      setCandidates([]);
+      setAnalytics(null);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [selectedJobId, stageFilter, decisionFilter, searchQuery, minScoreFilter]);
 
   useEffect(() => {
     fetchData();
-  }, [selectedJobId, stageFilter, decisionFilter, minScoreFilter]);
+  }, [fetchData]);
 
   // Handle Opening Candidate Detail
   const handleOpenCandidate = async (candidate: CopilotCandidate) => {
+    setErrorMsg(null);
     try {
       const evaluation = await api.getCopilotCandidateDetail(candidate.analysis_id);
       setSelectedEvaluation(evaluation);
-    } catch {
-      // Fallback demo evaluation customized to candidate
-      setSelectedEvaluation({
-        ...DEMO_COPILOT_EVALUATION,
-        analysis_id: candidate.analysis_id,
-        candidate_name: candidate.candidate_name,
-        email: candidate.email,
-        phone: candidate.phone,
-        job_title: candidate.job_title || candidate.role || DEMO_COPILOT_EVALUATION.job_title,
-        company: candidate.company || DEMO_COPILOT_EVALUATION.company,
-        ats_score: candidate.ats_score,
-        match_score: candidate.match_score,
-        stage: candidate.stage,
-        hiring_decision: candidate.hiring_decision,
-        confidence_score: candidate.confidence_score,
-        rating: candidate.rating,
-      });
+      setIsModalOpen(true);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load candidate evaluation.');
+      }
     }
-    setIsModalOpen(true);
   };
 
   // Handle stage change from modal or inline
   const handleStageChange = async (analysisId: string, newStage: string, notes?: string) => {
+    setErrorMsg(null);
     try {
       await api.updateCandidateStage(analysisId, {
         stage: newStage,
         recruiter_notes: notes,
       });
 
-      // Update local state
       setCandidates((prev) =>
         prev.map((c) => (c.analysis_id === analysisId ? { ...c, stage: newStage } : c))
       );
 
       if (selectedEvaluation && selectedEvaluation.analysis_id === analysisId) {
-        setSelectedEvaluation((prev) => (prev ? { ...prev, stage: newStage, recruiter_notes: notes || prev.recruiter_notes } : null));
+        setSelectedEvaluation((prev) =>
+          prev ? { ...prev, stage: newStage, recruiter_notes: notes || prev.recruiter_notes } : null
+        );
       }
     } catch (err) {
-      console.error('Failed to update stage:', err);
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update candidate stage.');
     }
   };
 
@@ -145,21 +149,24 @@ export default function CopilotPage() {
   const handleBatchEvaluate = async () => {
     setIsBatchEvaluating(true);
     setBatchSuccessMsg(null);
+    setErrorMsg(null);
     try {
       const res = await api.batchEvaluateCopilot(
-        selectedJobId === 'all' ? undefined : selectedJobId,
-        minScoreFilter > 0 ? minScoreFilter : 75
+        selectedJobId === 'all' ? undefined : selectedJobId
       );
       setBatchSuccessMsg(
         res.message ||
-          `Successfully evaluated ${res.total_evaluated || res.evaluated || 0} candidates (${res.auto_shortlisted || res.shortlisted || 0} automatically shortlisted).`
+          `Successfully evaluated ${res.total_evaluated ?? 0} candidates (${res.auto_shortlisted ?? 0} automatically shortlisted).`
       );
       await fetchData();
       setTimeout(() => setBatchSuccessMsg(null), 5000);
     } catch (err) {
-      console.warn('Batch evaluate fallback simulation');
-      setBatchSuccessMsg('Automated batch evaluation finished: 5 candidates evaluated, 3 shortlisted.');
-      setTimeout(() => setBatchSuccessMsg(null), 5000);
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to run batch evaluation.');
+      }
     } finally {
       setIsBatchEvaluating(false);
     }
@@ -169,26 +176,28 @@ export default function CopilotPage() {
   const handleExportCsv = () => {
     const headers = ['Rank', 'Candidate Name', 'Email', 'Role', 'Company', 'ATS Score', 'Match Score', 'Hiring Verdict', 'Confidence', 'Stage'];
     const rows = filteredCandidates.map((c) => [
-      c.rank,
-      `"${c.candidate_name}"`,
-      `"${c.email}"`,
-      `"${c.job_title || c.role || ''}"`,
-      `"${c.company}"`,
-      c.ats_score,
-      c.match_score,
-      `"${c.hiring_decision}"`,
-      `${c.confidence_score}%`,
-      `"${c.stage}"`,
+      sanitizeCsvCell(c.rank),
+      sanitizeCsvCell(c.candidate_name),
+      sanitizeCsvCell(c.email),
+      sanitizeCsvCell(c.job_title || c.role || ''),
+      sanitizeCsvCell(c.company),
+      sanitizeCsvCell(c.ats_score),
+      sanitizeCsvCell(c.match_score),
+      sanitizeCsvCell(c.hiring_decision),
+      sanitizeCsvCell(`${c.confidence_score}%`),
+      sanitizeCsvCell(c.stage),
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = [headers.map(sanitizeCsvCell).join(','), ...rows.map((row) => row.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `ai_hiring_copilot_shortlist_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.href = url;
+    link.download = `ai_hiring_copilot_shortlist_${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Client-side search filtering
@@ -297,6 +306,34 @@ export default function CopilotPage() {
             </button>
           </div>
         </div>
+
+        {/* Error / Auth Gate Banner */}
+        {errorMsg && (
+          <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {errorStatus === 401 && (
+                <Link href="/login" className="px-3 py-1 rounded-lg bg-rose-600 text-white font-semibold">
+                  Sign In
+                </Link>
+              )}
+              {errorStatus === 403 && (
+                <Link href="/recruiter" className="px-3 py-1 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-semibold">
+                  Recruiter Sign In
+                </Link>
+              )}
+              <button
+                onClick={fetchData}
+                className="px-3 py-1 rounded-lg border border-rose-300 dark:border-rose-700 font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Batch Success Notification */}
         {batchSuccessMsg && (
@@ -691,7 +728,7 @@ export default function CopilotPage() {
                 </div>
               </div>
               <span className="px-3 py-1.5 text-xs font-bold rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 shrink-0">
-                Enterprise Plan Active
+                Roadmap Specification (Unavailable)
               </span>
             </div>
           </div>

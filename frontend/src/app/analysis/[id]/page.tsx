@@ -26,40 +26,55 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { Analysis } from '@/types';
-import { DEMO_ANALYSIS } from '@/lib/demoData';
 import { formatDate } from '@/lib/utils';
 
 function AnalysisContent() {
   const params = useParams();
   const router = useRouter();
   const analysisId = (params?.id as string) || 'demo-analysis-alex-stripe';
+  const isSampleRoute =
+    analysisId === 'demo' || analysisId === 'sample' || analysisId === 'demo-analysis-alex-stripe';
 
-  const [analysis, setAnalysis] = useState<Analysis>(DEMO_ANALYSIS);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'overview' | 'keywords' | 'skills' | 'audit' | 'sections'>('overview');
 
-  useEffect(() => {
-    async function loadAnalysis() {
-      try {
-        if (analysisId === 'demo' || analysisId === 'sample') {
-          const sample = await api.getSampleAnalysis();
-          setAnalysis(sample);
-        } else {
-          const data = await api.getAnalysis(analysisId);
-          setAnalysis(data);
-        }
-      } catch (err) {
-        setAnalysis(DEMO_ANALYSIS);
-      } finally {
-        setLoading(false);
+  const loadAnalysis = async () => {
+    setLoading(true);
+    setLoadError(null);
+    setErrorStatus(null);
+    try {
+      const data = isSampleRoute
+        ? await api.getSampleAnalysis()
+        : await api.getAnalysis(analysisId);
+      setAnalysis(data);
+    } catch (err: unknown) {
+      setAnalysis(null);
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setLoadError(
+          err.status === 401
+            ? 'Your session has expired or you are not signed in. Please sign in to view this analysis.'
+            : err.message,
+        );
+      } else {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load analysis report.');
       }
+    } finally {
+      setLoading(false);
     }
+  };
+
+  useEffect(() => {
     loadAnalysis();
   }, [analysisId]);
 
   const handleDownloadPDF = async () => {
+    if (!analysis) return;
     setDownloadError(null);
     setDownloadingPdf(true);
     try {
@@ -76,6 +91,60 @@ function AnalysisContent() {
     }
   };
 
+  if (loading) {
+    return (
+      <DashboardLayout>
+        <div className="py-24 flex flex-col items-center justify-center text-center space-y-3">
+          <Sparkles className="w-7 h-7 text-indigo-500 animate-pulse" />
+          <p className="text-xs text-zinc-500">Loading ATS analysis details...</p>
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  if (loadError || !analysis) {
+    return (
+      <DashboardLayout>
+        <div className="max-w-lg mx-auto my-16 p-8 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center space-y-4 shadow-xs">
+          <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+          <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+            {errorStatus === 401
+              ? 'Authentication Required'
+              : errorStatus === 403
+              ? 'Access Denied'
+              : errorStatus === 404
+              ? 'Analysis Not Found'
+              : 'Unable to Load Analysis'}
+          </h2>
+          <p className="text-xs text-zinc-500">{loadError || 'This analysis could not be loaded.'}</p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            {errorStatus === 401 ? (
+              <Link
+                href="/login"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
+              >
+                Sign In
+              </Link>
+            ) : (
+              <button
+                onClick={loadAnalysis}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                Retry
+              </button>
+            )}
+            <Link
+              href="/reports"
+              className="px-4 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300"
+            >
+              Back to Reports
+            </Link>
+          </div>
+        </div>
+      </DashboardLayout>
+    );
+  }
+
   const criticalKeywords = analysis.keywords.filter((k) => k.category === 'Critical Missing');
   const recommendedKeywords = analysis.keywords.filter((k) => k.category === 'Recommended');
   const foundKeywords = analysis.keywords.filter((k) => k.category === 'Already Found' || k.status === 'found');
@@ -88,7 +157,7 @@ function AnalysisContent() {
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span>ATS Audit Verified</span>
+              <span>{isSampleRoute ? 'Sample Preview Report' : 'ATS Audit Verified'}</span>
             </div>
 
             <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2">

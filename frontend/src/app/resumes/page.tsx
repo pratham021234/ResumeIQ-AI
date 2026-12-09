@@ -2,9 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
-import { ScoreBadge } from '@/components/ui/ScoreBadge';
 import {
   FileText,
   Plus,
@@ -15,7 +13,6 @@ import {
   Trash2,
   Download,
   Clock,
-  Briefcase,
   AlertTriangle,
   X,
   CheckCircle2,
@@ -23,14 +20,16 @@ import {
   RefreshCw,
   FolderOpen,
 } from 'lucide-react';
-import { api } from '@/lib/api';
-import { Resume } from '@/types';
+import { api, ApiError } from '@/lib/api';
+import { Analysis, Resume } from '@/types';
 import { formatFileSize, formatDate } from '@/lib/utils';
 
 export default function ResumeLibraryPage() {
-  const router = useRouter();
   const [resumes, setResumes] = useState<Resume[]>([]);
+  const [latestAnalysisMap, setLatestAnalysisMap] = useState<Record<string, Analysis>>({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
 
   // Upload modal state
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -53,11 +52,30 @@ export default function ResumeLibraryPage() {
   };
 
   const loadResumes = async () => {
+    setLoading(true);
+    setLoadError(null);
+    setAuthRequired(false);
     try {
-      const data = await api.getResumes();
+      const [data, analyses] = await Promise.all([
+        api.getResumes(),
+        api.getAllAnalyses().catch(() => [] as Analysis[]),
+      ]);
       setResumes(data);
-    } catch {
+      const map: Record<string, Analysis> = {};
+      for (const a of analyses) {
+        if (!map[a.resume_id]) {
+          map[a.resume_id] = a;
+        }
+      }
+      setLatestAnalysisMap(map);
+    } catch (err: unknown) {
       setResumes([]);
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthRequired(true);
+        setLoadError('Sign in to manage and download your saved resumes.');
+      } else {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load resumes.');
+      }
     } finally {
       setLoading(false);
     }
@@ -175,11 +193,34 @@ export default function ResumeLibraryPage() {
           </div>
         )}
 
-        {/* Resumes Grid / Empty State */}
+        {/* Resumes Grid / Error / Empty State */}
         {loading ? (
           <div className="py-20 flex flex-col items-center justify-center text-center space-y-3">
             <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin" />
             <p className="text-xs text-zinc-500">Loading your resumes...</p>
+          </div>
+        ) : loadError ? (
+          <div className="py-12 px-6 border border-rose-200 dark:border-rose-800 rounded-2xl bg-rose-50/40 dark:bg-rose-950/20 flex flex-col items-center justify-center text-center space-y-3">
+            <AlertTriangle className="w-7 h-7 text-rose-500" />
+            <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+              {authRequired ? 'Authentication Required' : 'Failed to Load Resumes'}
+            </h3>
+            <p className="text-xs text-zinc-600 dark:text-zinc-400 max-w-sm">{loadError}</p>
+            {authRequired ? (
+              <Link
+                href="/login"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
+              >
+                Sign In
+              </Link>
+            ) : (
+              <button
+                onClick={loadResumes}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                Retry
+              </button>
+            )}
           </div>
         ) : resumes.length === 0 ? (
           <div className="py-16 px-4 border-2 border-dashed border-zinc-200 dark:border-zinc-800 rounded-2xl flex flex-col items-center justify-center text-center space-y-4">
@@ -204,41 +245,48 @@ export default function ResumeLibraryPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {resumes.map((resume) => (
-              <div
-                key={resume.id}
-                className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs flex flex-col justify-between hover:border-zinc-300 dark:hover:border-zinc-700 transition-all group"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2 mb-3">
-                    <div className="p-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
-                      <FileText className="w-5 h-5" />
-                    </div>
-                    <ScoreBadge score={86} label="86% Avg ATS" size="sm" />
-                  </div>
-
-                  <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 line-clamp-1 mb-1">
-                    {resume.title}
-                  </h3>
-                  <span className="text-xs text-zinc-500 block mb-3 font-mono">
-                    {resume.file_name} ({formatFileSize(resume.file_size)})
-                  </span>
-
-                  <div className="space-y-1.5 py-3 border-y border-zinc-100 dark:border-zinc-800 text-xs text-zinc-600 dark:text-zinc-400">
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-1.5 text-zinc-500">
-                        <Clock className="w-3.5 h-3.5" /> Updated
+            {resumes.map((resume) => {
+              const latestAnalysis = latestAnalysisMap[resume.id];
+              const extLabel = (resume.file_name.split('.').pop() || 'PDF').toUpperCase();
+              return (
+                <div
+                  key={resume.id}
+                  className="p-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs flex flex-col justify-between hover:border-zinc-300 dark:hover:border-zinc-700 transition-all group"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-3">
+                      <div className="p-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                        <FileText className="w-5 h-5" />
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
+                        {extLabel}
                       </span>
-                      <span>{formatDate(resume.updated_at)}</span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-1.5 text-zinc-500">
-                        <Briefcase className="w-3.5 h-3.5" /> Applications
-                      </span>
-                      <span className="font-semibold text-zinc-800 dark:text-zinc-200">3 Scans</span>
+
+                    <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 line-clamp-1 mb-1">
+                      {resume.title}
+                    </h3>
+                    <span className="text-xs text-zinc-500 block mb-3 font-mono">
+                      {resume.file_name} ({formatFileSize(resume.file_size)})
+                    </span>
+
+                    <div className="space-y-1.5 py-3 border-y border-zinc-100 dark:border-zinc-800 text-xs text-zinc-600 dark:text-zinc-400">
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1.5 text-zinc-500">
+                          <Clock className="w-3.5 h-3.5" /> Updated
+                        </span>
+                        <span>{formatDate(resume.updated_at)}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1.5 text-zinc-500">
+                          <Sparkles className="w-3.5 h-3.5" /> Latest Scan
+                        </span>
+                        <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                          {latestAnalysis ? `${Math.round(latestAnalysis.overall_ats_score)}/100 ATS` : 'Not scanned yet'}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
 
                 {/* Actions */}
                 <div className="pt-4 mt-4 flex items-center justify-between gap-2">
@@ -288,14 +336,15 @@ export default function ResumeLibraryPage() {
                   </div>
 
                   <Link
-                    href="/analysis/demo-analysis-alex-stripe"
+                    href={latestAnalysis ? `/analysis/${latestAnalysis.id}` : `/analyze?resume_id=${resume.id}`}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity"
                   >
-                    <span>Results</span>
+                    <span>{latestAnalysis ? 'Results' : 'Analyze'}</span>
                   </Link>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
 

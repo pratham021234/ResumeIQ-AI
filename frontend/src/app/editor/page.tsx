@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import {
   PenTool,
@@ -9,74 +10,91 @@ import {
   RotateCcw,
   Save,
   AlertTriangle,
-  Lightbulb,
-  ArrowRight,
+  AlertCircle,
   ShieldCheck,
-  Zap,
 } from 'lucide-react';
-import { api } from '@/lib/api';
-import { BulletImprovement } from '@/types';
+import { api, ApiError, isAuthError } from '@/lib/api';
+import { BulletImprovement, Resume } from '@/types';
 
-const INITIAL_RESUME_TEXT = `ALEX RIVERA
-San Francisco, CA • alex.rivera@example.com • (415) 890-2341
+type BulletStyle = 'achievement' | 'technical' | 'shorter' | 'ats_friendly';
 
-PROFESSIONAL SUMMARY
-Senior Backend Engineer with 6+ years building microservices and distributed APIs. Specialized in Python, FastAPI, and PostgreSQL.
-
-PROFESSIONAL EXPERIENCE
-Senior Backend Engineer — CloudScale Technologies (2022 – Present)
-• Built REST APIs using FastAPI.
-• Worked on caching layer with Redis to make things faster.
-• Assisted in migrating old monolith service to Kubernetes on AWS ECS.
-• Responsible for writing deployment pipelines using GitHub Actions.
-
-Software Engineer — Apex Financial Systems (2020 – 2022)
-• Built internal financial transaction scripts.
-• Helped with database query tuning in PostgreSQL.
-• Participated in sprint retrospectives and team meetings.
-
-SKILLS
-Python, Go, FastAPI, PostgreSQL, Redis, Docker, Kubernetes, AWS, REST APIs, Microservices`;
+const STYLE_OPTIONS: ReadonlyArray<{ id: BulletStyle; label: string }> = [
+  { id: 'achievement', label: 'Achievement-Focused' },
+  { id: 'technical', label: 'More Technical' },
+  { id: 'shorter', label: 'Executive Brevity' },
+  { id: 'ats_friendly', label: 'ATS-Friendly' },
+];
 
 export default function ResumeEditorPage() {
-  const [resumeText, setResumeText] = useState(INITIAL_RESUME_TEXT);
-  const [selectedBullet, setSelectedBullet] = useState('Built REST APIs using FastAPI.');
-  const [activeStyle, setActiveStyle] = useState<'achievement' | 'technical' | 'shorter' | 'ats_friendly'>('achievement');
-  const [targetContext, setTargetContext] = useState('Senior Backend Engineer at Stripe');
+  const [resumes, setResumes] = useState<Resume[]>([]);
+  const [selectedResumeId, setSelectedResumeId] = useState('');
+  const [resumeText, setResumeText] = useState('');
+  const [selectedBullet, setSelectedBullet] = useState('');
+  const [activeStyle, setActiveStyle] = useState<BulletStyle>('achievement');
+  const [targetContext, setTargetContext] = useState('');
   const [loading, setLoading] = useState(false);
-  const [savedSuccess, setSavedSuccess] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
-  const [currentImprovement, setCurrentImprovement] = useState<BulletImprovement>({
-    original: 'Built REST APIs using FastAPI.',
-    improved:
-      'Designed and implemented scalable REST APIs using FastAPI and PostgreSQL, improving backend response efficiency and supporting production-ready application workflows.',
-    style: 'achievement',
-    changes_made: [
-      'Replaced weak verb "Built" with "Designed and implemented"',
-      'Added architectural context (scalable REST APIs, production-ready workflows)',
-      'High ATS keyword density without fabricated metrics',
-    ],
-    detected_weaknesses: [
-      'Weak generic starter verb',
-      'Lacked architectural scope and production impact',
-    ],
-  });
+  const [currentImprovement, setCurrentImprovement] = useState<BulletImprovement | null>(null);
 
-  const handleImproveBullet = async (style = activeStyle) => {
-    if (!selectedBullet.trim()) return;
+  useEffect(() => {
+    async function loadResumes() {
+      try {
+        const list = await api.getResumes();
+        setResumes(list);
+        if (list.length > 0) {
+          setSelectedResumeId(list[0].id);
+          setResumeText(list[0].raw_text || '');
+        }
+      } catch (err) {
+        if (isAuthError(err)) {
+          setErrorStatus(401);
+          setErrorMsg('Sign in required to load saved resumes and run AI bullet optimization.');
+        }
+      }
+    }
+    loadResumes();
+  }, []);
+
+  const detectedBullets = useMemo(() => {
+    return resumeText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => /^[•\-*]/.test(line))
+      .map((line) => line.replace(/^[•\-*]\s*/, '').trim())
+      .filter(Boolean)
+      .slice(0, 6);
+  }, [resumeText]);
+
+  const handleSelectResume = (resumeId: string) => {
+    setSelectedResumeId(resumeId);
+    const match = resumes.find((r) => r.id === resumeId);
+    setResumeText(match?.raw_text || '');
+    setSavedMessage(null);
+  };
+
+  const handleImproveBullet = async (style: BulletStyle = activeStyle) => {
+    if (!selectedBullet.trim()) {
+      setErrorStatus(null);
+      setErrorMsg('Please select or paste a bullet point to optimize.');
+      return;
+    }
     setLoading(true);
+    setErrorMsg(null);
+    setErrorStatus(null);
     try {
-      const res = await api.improveBullet(selectedBullet, style, targetContext);
+      const res = await api.improveBullet(selectedBullet, style, targetContext || undefined);
       setCurrentImprovement(res);
-    } catch {
-      // Fallback
-      setCurrentImprovement({
-        original: selectedBullet,
-        improved: `Architected and deployed production-grade ${selectedBullet.replace('Built ', '')}, enhancing system maintainability and adhering to microservice best practices.`,
-        style,
-        changes_made: ['Enhanced active verb phrasing', 'Enriched with production engineering standards'],
-        detected_weaknesses: ['Generic starter verb'],
-      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to optimize bullet point.');
+      }
     } finally {
       setLoading(false);
     }
@@ -87,8 +105,34 @@ export default function ResumeEditorPage() {
     const updated = resumeText.replace(selectedBullet, currentImprovement.improved);
     setResumeText(updated);
     setSelectedBullet(currentImprovement.improved);
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 2500);
+    setSavedMessage('Applied to draft');
+    setTimeout(() => setSavedMessage(null), 2500);
+  };
+
+  const handleSaveVersion = async () => {
+    if (!selectedResumeId) {
+      setErrorStatus(null);
+      setErrorMsg('Select a saved resume from your library to persist a new version.');
+      return;
+    }
+    setSaving(true);
+    setErrorMsg(null);
+    setErrorStatus(null);
+    try {
+      const updated = await api.updateResume(selectedResumeId, { raw_text: resumeText });
+      setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setSavedMessage('Saved new version to library');
+      setTimeout(() => setSavedMessage(null), 2500);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorStatus(err.status);
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to save resume version.');
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSelectText = (text: string) => {
@@ -109,24 +153,48 @@ export default function ResumeEditorPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            {savedSuccess && (
+          <div className="flex flex-wrap items-center gap-2">
+            {savedMessage && (
               <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                <Check className="w-4 h-4" /> Applied to Document
+                <Check className="w-4 h-4" /> {savedMessage}
               </span>
             )}
+            <select
+              value={selectedResumeId}
+              onChange={(e) => handleSelectResume(e.target.value)}
+              className="px-3 py-2 rounded-xl text-xs border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200"
+            >
+              <option value="">Scratchpad (unsaved)</option>
+              {resumes.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.title || r.file_name}
+                </option>
+              ))}
+            </select>
             <button
-              onClick={() => {
-                setSavedSuccess(true);
-                setTimeout(() => setSavedSuccess(false), 2000);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity shadow-xs"
+              onClick={handleSaveVersion}
+              disabled={saving || !selectedResumeId}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90 transition-opacity shadow-xs disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>Save Version</span>
+              <span>{saving ? 'Saving...' : 'Save Version'}</span>
             </button>
           </div>
         </div>
+
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            {errorStatus === 401 && (
+              <Link href="/login" className="font-bold underline">
+                Sign In
+              </Link>
+            )}
+          </div>
+        )}
 
         {/* Split Screen Container */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -147,33 +215,31 @@ export default function ResumeEditorPage() {
             </div>
 
             {/* Quick Clickable Suggestions Bar */}
-            <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 space-y-1.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" /> Detected Weak Bullets to Optimize:
-              </span>
-              <div className="flex flex-wrap gap-2 text-xs">
-                {[
-                  'Built REST APIs using FastAPI.',
-                  'Worked on caching layer with Redis to make things faster.',
-                  'Assisted in migrating old monolith service to Kubernetes on AWS ECS.',
-                  'Built internal financial transaction scripts.',
-                ].map((b, i) => (
-                  <button
-                    key={i}
-                    onClick={() => handleSelectText(b)}
-                    className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:border-indigo-500 text-[11px] text-left truncate max-w-xs transition-colors"
-                  >
-                    "{b}"
-                  </button>
-                ))}
+            {detectedBullets.length > 0 && (
+              <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-100 dark:border-zinc-800 space-y-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3" /> Detected Bullets in Document:
+                </span>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  {detectedBullets.map((b, i) => (
+                    <button
+                      key={i}
+                      onClick={() => handleSelectText(b)}
+                      className="px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:border-indigo-500 text-[11px] text-left truncate max-w-xs transition-colors"
+                    >
+                      &ldquo;{b}&rdquo;
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Document Editor Area */}
             <textarea
               rows={22}
               value={resumeText}
               onChange={(e) => setResumeText(e.target.value)}
+              placeholder="Select a resume above or paste your resume content here to begin editing..."
               className="w-full p-4 text-xs font-mono rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/30 dark:bg-zinc-950/40 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 leading-relaxed resize-y"
             />
           </div>
@@ -228,17 +294,12 @@ export default function ResumeEditorPage() {
                 Rewrite Goal / Style
               </label>
               <div className="grid grid-cols-2 gap-2">
-                {[
-                  { id: 'achievement', label: 'Achievement-Focused' },
-                  { id: 'technical', label: 'More Technical' },
-                  { id: 'shorter', label: 'Executive Brevity' },
-                  { id: 'ats_friendly', label: 'ATS-Friendly' },
-                ].map((s) => (
+                {STYLE_OPTIONS.map((s) => (
                   <button
                     key={s.id}
                     onClick={() => {
-                      setActiveStyle(s.id as any);
-                      handleImproveBullet(s.id as any);
+                      setActiveStyle(s.id);
+                      handleImproveBullet(s.id);
                     }}
                     className={`px-3 py-2 rounded-xl text-xs font-semibold text-center border transition-all ${
                       activeStyle === s.id

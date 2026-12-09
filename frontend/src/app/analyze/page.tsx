@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import {
   UploadCloud,
@@ -55,10 +55,13 @@ const JOB_PRESETS = [
   },
 ];
 
-export default function NewAnalysisPage() {
+function NewAnalysisContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const prefillResumeId = searchParams.get('resume_id');
 
   // Form State
+  const [selectedResumeId, setSelectedResumeId] = useState<string>(prefillResumeId || '');
   const [resumeFile, setResumeFile] = useState<File | null>(null);
   const [resumeText, setResumeText] = useState<string>('');
   const [resumeName, setResumeName] = useState<string>('');
@@ -73,9 +76,25 @@ export default function NewAnalysisPage() {
   const [currentStageIdx, setCurrentStageIdx] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!prefillResumeId) return;
+    api
+      .getResume(prefillResumeId)
+      .then((res) => {
+        setSelectedResumeId(res.id);
+        setResumeName(res.file_name || res.title);
+        setFileSize(res.file_size || 0);
+        setResumeText(res.raw_text || '');
+      })
+      .catch((err: unknown) => {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to load the selected resume.');
+      });
+  }, [prefillResumeId]);
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
+      setSelectedResumeId('');
       setResumeFile(file);
       setResumeName(file.name);
       setFileSize(file.size);
@@ -84,6 +103,7 @@ export default function NewAnalysisPage() {
   };
 
   const handleSelectSampleResume = (sample: typeof SAMPLE_RESUMES[0]) => {
+    setSelectedResumeId('');
     setResumeFile(null);
     setResumeName(sample.filename);
     setFileSize(sample.size);
@@ -97,7 +117,7 @@ export default function NewAnalysisPage() {
   };
 
   const handleStartAnalysis = async () => {
-    if (!resumeFile && !resumeText) {
+    if (!resumeFile && !resumeText && !selectedResumeId) {
       setErrorMessage('Please upload a resume or select a sample resume.');
       return;
     }
@@ -119,20 +139,24 @@ export default function NewAnalysisPage() {
       let analysisResult;
 
       if (resumeFile) {
-        // Upload resume file first
         const uploaded = await api.uploadResume(resumeFile, resumeFile.name.replace(/\.[^/.]+$/, ''));
-        // Run analysis on uploaded resume ID
         analysisResult = await api.runAnalysis({
           resume_id: uploaded.id,
           job_title: jobTitle,
           job_company: jobCompany,
           job_text: jobDescription,
         });
+      } else if (selectedResumeId) {
+        analysisResult = await api.runAnalysis({
+          resume_id: selectedResumeId,
+          job_title: jobTitle,
+          job_company: jobCompany,
+          job_text: jobDescription,
+        });
       } else {
-        // Run analysis using raw resume text
         analysisResult = await api.runAnalysis({
           resume_text: resumeText,
-          resume_filename: resumeName || 'Resume.pdf',
+          resume_filename: resumeName || 'Resume.txt',
           job_title: jobTitle,
           job_company: jobCompany,
           job_text: jobDescription,
@@ -142,11 +166,11 @@ export default function NewAnalysisPage() {
       clearInterval(interval);
       setTimeout(() => {
         router.push(`/analysis/${analysisResult.id}`);
-      }, 700);
-    } catch (err: any) {
+      }, 400);
+    } catch (err: unknown) {
       clearInterval(interval);
       setAnalyzing(false);
-      setErrorMessage(err?.message || 'Analysis encountered an issue. Please try again.');
+      setErrorMessage(err instanceof Error ? err.message : 'Analysis encountered an issue. Please try again.');
     }
   };
 
@@ -219,11 +243,11 @@ export default function NewAnalysisPage() {
                   Click to browse or drag and drop your resume
                 </span>
                 <span className="text-[11px] text-zinc-500 mt-0.5">
-                  Supports PDF (.pdf) and Microsoft Word (.docx)
+                  Supports PDF (.pdf), DOCX (.docx), and TXT (.txt)
                 </span>
                 <input
                   type="file"
-                  accept=".pdf,.docx,.doc"
+                  accept=".pdf,.docx,.txt"
                   onChange={handleFileChange}
                   className="hidden"
                 />
@@ -391,5 +415,19 @@ export default function NewAnalysisPage() {
         )}
       </div>
     </DashboardLayout>
+  );
+}
+
+export default function NewAnalysisPage() {
+  return (
+    <Suspense
+      fallback={
+        <DashboardLayout>
+          <div className="py-20 text-center text-xs text-zinc-500">Loading analysis form...</div>
+        </DashboardLayout>
+      }
+    >
+      <NewAnalysisContent />
+    </Suspense>
   );
 }
