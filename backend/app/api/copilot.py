@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_current_user_optional
+from app.api.deps import get_db, get_current_recruiter
 from app.models.models import (
     User, JobDescription, Analysis, Resume, CandidateEvaluation, SkillGap
 )
@@ -23,19 +23,38 @@ class BatchEvaluateRequest(BaseModel):
     job_id: Optional[str] = None
 
 @router.get("/jobs")
-def get_copilot_jobs(db: Session = Depends(get_db)):
+def get_copilot_jobs(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
     """Fetch jobs with candidate evaluation counts for the copilot selector."""
-    jobs = db.query(JobDescription).order_by(JobDescription.created_at.desc()).all()
+    jobs = (
+        db.query(JobDescription)
+        .filter(JobDescription.user_id == str(current_user.id))
+        .order_by(JobDescription.created_at.desc())
+        .all()
+    )
     results = []
     for j in jobs:
-        analyses = db.query(Analysis).filter(Analysis.job_id == j.id).all()
+        analyses = (
+            db.query(Analysis)
+            .filter(Analysis.job_id == j.id, Analysis.user_id == str(current_user.id))
+            .all()
+        )
         cand_count = len(analyses)
         avg_score = round(sum(float(str(a.overall_ats_score)) for a in analyses) / cand_count, 1) if cand_count > 0 else 0.0
 
-        shortlisted = db.query(CandidateEvaluation).filter(
-            CandidateEvaluation.job_id == j.id,
-            CandidateEvaluation.stage.in_(["Shortlisted", "Interview", "Offer"])
-        ).count()
+        analysis_ids = [str(a.id) for a in analyses]
+        shortlisted = (
+            db.query(CandidateEvaluation)
+            .filter(
+                CandidateEvaluation.job_id == j.id,
+                CandidateEvaluation.analysis_id.in_(analysis_ids),
+                CandidateEvaluation.stage.in_(["Shortlisted", "Interview", "Offer"])
+            )
+            .count()
+            if analysis_ids else 0
+        )
 
         results.append({
             "id": str(j.id),
@@ -57,10 +76,18 @@ def get_copilot_candidates(
     decision: Optional[str] = None,
     min_score: Optional[float] = None,
     search: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
 ):
     """Fetch ranked candidate evaluations with multi-filter pipeline controls."""
-    query = db.query(Analysis)
+    if job_id:
+        job_check = db.query(JobDescription).filter(JobDescription.id == job_id).first()
+        if not job_check:
+            raise HTTPException(status_code=404, detail="Job opening not found")
+        if str(job_check.user_id) != str(current_user.id):
+            raise HTTPException(status_code=403, detail="Not authorized to access candidates for this job opening")
+
+    query = db.query(Analysis).filter(Analysis.user_id == str(current_user.id))
     if job_id:
         query = query.filter(Analysis.job_id == job_id)
     if min_score is not None:
@@ -127,8 +154,17 @@ def get_copilot_candidates(
     return results
 
 @router.get("/candidate/{analysis_id}")
-def get_candidate_copilot_detail(analysis_id: str, db: Session = Depends(get_db)):
+def get_candidate_copilot_detail(
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
     """Get complete deep evaluation for candidate including interview questions and skill gap radar."""
+    analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Analysis not found")
+    if str(analysis.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to view this candidate evaluation")
     try:
         evaluation = CopilotService.evaluate_candidate(analysis_id, db)
         return evaluation
@@ -136,8 +172,17 @@ def get_candidate_copilot_detail(analysis_id: str, db: Session = Depends(get_db)
         raise HTTPException(status_code=404, detail=str(e))
 
 @router.post("/candidate/{analysis_id}/evaluate")
-def force_reevaluate_candidate(analysis_id: str, db: Session = Depends(get_db)):
+def force_reevaluate_candidate(
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
     """Re-run AI evaluation for candidate."""
+    analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Analysis not found")
+    if str(analysis.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to evaluate this candidate")
     try:
         evaluation = CopilotService.evaluate_candidate(analysis_id, db, force_refresh=True)
         return evaluation
@@ -148,9 +193,15 @@ def force_reevaluate_candidate(analysis_id: str, db: Session = Depends(get_db)):
 def update_candidate_stage_and_decision(
     analysis_id: str,
     data: StageUpdateRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
 ):
     """Update pipeline stage, hiring verdict, and recruiter notes."""
+    analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+    if not analysis:
+        raise HTTPException(status_code=404, detail="Analysis not found")
+    if str(analysis.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to update this candidate stage")
     try:
         result = CopilotService.update_candidate_stage(
             analysis_id=analysis_id,
@@ -165,14 +216,34 @@ def update_candidate_stage_and_decision(
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.get("/analytics")
-def get_copilot_analytics(job_id: Optional[str] = None, db: Session = Depends(get_db)):
+def get_copilot_analytics(
+    job_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
     """Get enterprise talent metrics and funnel data."""
-    return CopilotService.get_pipeline_analytics(job_id, db)
+    if job_id:
+        job_check = db.query(JobDescription).filter(JobDescription.id == job_id).first()
+        if not job_check:
+            raise HTTPException(status_code=404, detail="Job opening not found")
+        if str(job_check.user_id) != str(current_user.id):
+            raise HTTPException(status_code=403, detail="Not authorized to view analytics for this job opening")
+    return CopilotService.get_pipeline_analytics(job_id, db, user_id=str(current_user.id))
 
 @router.post("/batch-evaluate")
-def batch_evaluate_candidates(data: BatchEvaluateRequest, db: Session = Depends(get_db)):
+def batch_evaluate_candidates(
+    data: BatchEvaluateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
     """1-click evaluate all candidates for a job and auto-shortlist top performers."""
-    query = db.query(Analysis)
+    if data.job_id:
+        job_check = db.query(JobDescription).filter(JobDescription.id == data.job_id).first()
+        if not job_check:
+            raise HTTPException(status_code=404, detail="Job opening not found")
+        if str(job_check.user_id) != str(current_user.id):
+            raise HTTPException(status_code=403, detail="Not authorized to evaluate candidates for this job opening")
+    query = db.query(Analysis).filter(Analysis.user_id == str(current_user.id))
     if data.job_id:
         query = query.filter(Analysis.job_id == data.job_id)
     analyses = query.all()

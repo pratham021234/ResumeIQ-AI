@@ -5,13 +5,11 @@ import {
   ShieldCheck,
   Mail,
   Lock,
-  User,
-  Building2,
   Sparkles,
   ArrowRight,
   AlertCircle,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { User as UserType } from '@/types';
 
 interface RecruiterAuthModalProps {
@@ -25,11 +23,8 @@ export const RecruiterAuthModal: React.FC<RecruiterAuthModalProps> = ({
   onSuccess,
   onCancel,
 }) => {
-  const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [fullName, setFullName] = useState('');
-  const [company, setCompany] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,8 +52,14 @@ export const RecruiterAuthModal: React.FC<RecruiterAuthModalProps> = ({
 
       onSuccess(res.user);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to authenticate recruiter.';
-      setError(message);
+      if (err instanceof ApiError && err.status === 401) {
+        setError(err.message || 'Incorrect email or password.');
+      } else if (err instanceof ApiError && err.status === 403) {
+        setError(err.message || 'This account does not have recruiter portal access.');
+      } else {
+        const message = err instanceof Error ? err.message : 'Failed to authenticate recruiter.';
+        setError(message);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -94,7 +95,7 @@ export const RecruiterAuthModal: React.FC<RecruiterAuthModalProps> = ({
           </div>
 
           <h2 className="text-xl font-extrabold text-white">
-            {isSignUp ? 'Create Recruiter Account' : 'Recruiter Portal Authentication'}
+            Recruiter Portal Authentication
           </h2>
           <p className="text-xs text-purple-200/80 mt-1">
             Access bulk resume screening (1-100 files), applicant ranking engine, and export reporting.
@@ -129,44 +130,6 @@ export const RecruiterAuthModal: React.FC<RecruiterAuthModalProps> = ({
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
-          )}
-
-          {isSignUp && (
-            <>
-              <div>
-                <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">
-                  Full Name
-                </label>
-                <div className="relative">
-                  <User className="absolute left-3 top-2.5 w-4 h-4 text-zinc-400" />
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Elena Rostova"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">
-                  Hiring Organization / Company
-                </label>
-                <div className="relative">
-                  <Building2 className="absolute left-3 top-2.5 w-4 h-4 text-zinc-400" />
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Stripe, Scale AI, Vercel"
-                    value={company}
-                    onChange={(e) => setCompany(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 text-xs bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
-                </div>
-              </div>
-            </>
           )}
 
           <div>
@@ -212,20 +175,16 @@ export const RecruiterAuthModal: React.FC<RecruiterAuthModalProps> = ({
               <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
             ) : (
               <>
-                <span>{isSignUp ? 'Create Recruiter Account' : 'Authenticate as Recruiter'}</span>
+                <span>Authenticate as Recruiter</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </>
             )}
           </button>
 
           <div className="flex items-center justify-between text-xs text-zinc-500 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-            <button
-              type="button"
-              onClick={() => setIsSignUp(!isSignUp)}
-              className="text-purple-600 dark:text-purple-400 font-semibold hover:underline"
-            >
-              {isSignUp ? 'Already registered? Log in' : 'Need a recruiter account? Sign up'}
-            </button>
+            <span className="text-[11px] text-zinc-400">
+              Recruiter access requires a provisioned account
+            </span>
             {onCancel && (
               <button
                 type="button"

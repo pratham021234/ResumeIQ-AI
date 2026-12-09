@@ -4,7 +4,7 @@ from typing import List, Optional
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from app.api.deps import get_db, get_current_user_optional
+from app.api.deps import get_db, get_current_user
 from app.models.models import (
     Analysis, AnalysisScore, KeywordMatch, SkillGap, ResumeIssue,
     Recommendation, Resume, JobDescription, User, Report
@@ -99,23 +99,24 @@ def build_analysis_response(analysis: Analysis, db: Session) -> AnalysisOut:
 def run_analysis(
     req: AnalysisRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
-    user_id = current_user.id if current_user else None
-    if current_user:
-        from app.services.billing_service import BillingService
-        can_analyze, reason = BillingService.check_can_analyze(current_user, db)
-        if not can_analyze:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=reason or "Monthly limit of 3 free analyses reached. Upgrade to Pro for unlimited analyses."
-            )
+    user_id = str(current_user.id)
+    from app.services.billing_service import BillingService
+    can_analyze, reason = BillingService.check_can_analyze(current_user, db)
+    if not can_analyze:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=reason or "Monthly limit of 3 free analyses reached. Upgrade to Pro for unlimited analyses."
+        )
 
     # 1. Resolve Resume
     if req.resume_id:
         resume = db.query(Resume).filter(Resume.id == req.resume_id).first()
         if not resume:
             raise HTTPException(status_code=404, detail="Resume not found")
+        if str(resume.user_id) != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to use this resume")
         resume_data = {
             "raw_text": resume.raw_text,
             "parsed_sections": resume.parsed_sections or {},
@@ -162,6 +163,8 @@ def run_analysis(
         job = db.query(JobDescription).filter(JobDescription.id == req.job_id).first()
         if not job:
             raise HTTPException(status_code=404, detail="Job description not found")
+        if str(job.user_id) != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to use this job description")
     elif req.job_text:
         job = JobDescription(
             id=str(uuid.uuid4()),
@@ -291,13 +294,10 @@ def run_analysis(
 @router.get("", response_model=List[AnalysisOut])
 def list_analyses(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
-    user_id = current_user.id if current_user else None
-    if user_id:
-        analyses = db.query(Analysis).filter((Analysis.user_id == user_id) | (Analysis.user_id.is_(None))).order_by(Analysis.created_at.desc()).all()
-    else:
-        analyses = db.query(Analysis).order_by(Analysis.created_at.desc()).all()
+    user_id = str(current_user.id)
+    analyses = db.query(Analysis).filter(Analysis.user_id == user_id).order_by(Analysis.created_at.desc()).all()
     return [build_analysis_response(a, db) for a in analyses]
 
 @router.get("/demo/sample", response_model=AnalysisOut)
@@ -308,19 +308,18 @@ def get_sample_demo_analysis(db: Session = Depends(get_db)):
         seed_database(db)
         demo = db.query(Analysis).filter(Analysis.id == "demo-analysis-alex-stripe").first()
     if not demo:
-        demo = db.query(Analysis).order_by(Analysis.created_at.desc()).first()
+        raise HTTPException(status_code=404, detail="Sample demo analysis not available")
     return build_analysis_response(demo, db)
 
 @router.get("/{analysis_id}", response_model=AnalysisOut)
 def get_analysis_by_id(
     analysis_id: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
     if not analysis:
-        # Check if demo-analysis is requested
-        demo = db.query(Analysis).filter(Analysis.id == "demo-analysis-alex-stripe").first()
-        if demo and analysis_id in ["demo", "sample", "default"]:
-            return build_analysis_response(demo, db)
         raise HTTPException(status_code=404, detail="Analysis not found")
+    if str(analysis.user_id) != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this analysis")
     return build_analysis_response(analysis, db)

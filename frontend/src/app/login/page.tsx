@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ShieldCheck, ArrowRight, Sparkles } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -21,20 +21,25 @@ export default function LoginPage() {
     try {
       await api.login({ email, password });
       router.push('/dashboard');
-    } catch (err: any) {
-      setError(err?.message || 'Invalid email or password.');
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 401) {
+        setError(err.message || 'Incorrect email or password.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to sign in right now.');
+      }
     } finally {
       setLoading(false);
     }
   };
 
   const handleDemoLogin = async () => {
+    setError(null);
     setLoading(true);
     try {
       await api.demoLogin();
       router.push('/dashboard');
-    } catch (err: any) {
-      setError(err?.message || 'Demo login failed');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Demo login failed.');
     } finally {
       setLoading(false);
     }

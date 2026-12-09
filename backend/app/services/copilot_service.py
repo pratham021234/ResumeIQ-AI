@@ -377,7 +377,11 @@ class CopilotService:
         raise ValueError(f"Could not update evaluation for analysis '{analysis_id}'")
 
     @staticmethod
-    def get_pipeline_analytics(job_id: Optional[str] = None, db: Optional[Session] = None) -> Dict[str, Any]:
+    def get_pipeline_analytics(
+        job_id: Optional[str] = None,
+        db: Optional[Session] = None,
+        user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Compute enterprise recruiter metrics across jobs or for a specific opening."""
         if db is None and isinstance(job_id, Session):
             db, job_id = job_id, None
@@ -385,6 +389,8 @@ class CopilotService:
             raise ValueError("Database session is required")
 
         query = db.query(Analysis)
+        if user_id is not None:
+            query = query.filter(Analysis.user_id == user_id)
         if job_id:
             query = query.filter(Analysis.job_id == job_id)
         analyses = query.all()

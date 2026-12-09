@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_current_user_optional, get_current_user
+from app.api.deps import get_db, get_current_user
 from app.models.models import (
     User, Subscription, Plan, Invoice, Payment, UsageTracker
 )
@@ -35,18 +35,10 @@ def is_past(dt: Optional[datetime]) -> bool:
 @router.get("/overview", response_model=BillingOverviewOut)
 def get_billing_overview(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """Retrieve current user plan, active subscription, usage metrics, invoices, and payment history."""
     BillingService.seed_plans(db)
-
-    # Demo fallback user if unauthenticated
-    if not current_user:
-        current_user = db.query(User).filter(User.email == "demo@resumeiq.ai").first()
-        if not current_user:
-            current_user = db.query(User).first()
-            if not current_user:
-                raise HTTPException(status_code=404, detail="User not found")
 
     user_plan = str(getattr(current_user, "plan", "free") or "free")
 
@@ -177,15 +169,10 @@ def get_billing_overview(
 def create_checkout_session(
     data: CheckoutSessionCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """Initiate Stripe or Razorpay checkout session for plan upgrade."""
     BillingService.seed_plans(db)
-
-    if not current_user:
-        current_user = db.query(User).filter(User.email == "demo@resumeiq.ai").first()
-        if not current_user:
-            raise HTTPException(status_code=401, detail="Authentication required")
 
     try:
         session_info = BillingService.create_checkout_session(
@@ -202,13 +189,9 @@ def create_checkout_session(
 def verify_and_activate_payment(
     data: PaymentVerifyRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """Verify payment and activate the target subscription tier."""
-    if not current_user:
-        current_user = db.query(User).filter(User.email == "demo@resumeiq.ai").first()
-        if not current_user:
-            raise HTTPException(status_code=401, detail="Authentication required")
 
     try:
         result = BillingService.activate_subscription(
@@ -226,13 +209,9 @@ def verify_and_activate_payment(
 @router.post("/downgrade")
 def downgrade_subscription(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """Downgrade plan to Free tier."""
-    if not current_user:
-        current_user = db.query(User).filter(User.email == "demo@resumeiq.ai").first()
-        if not current_user:
-            raise HTTPException(status_code=401, detail="Authentication required")
 
     result = BillingService.cancel_subscription(user=current_user, db=db, immediate=True)
     return result
@@ -241,13 +220,9 @@ def downgrade_subscription(
 def cancel_subscription(
     data: SubscriptionCancelRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """Cancel subscription at period end or immediately."""
-    if not current_user:
-        current_user = db.query(User).filter(User.email == "demo@resumeiq.ai").first()
-        if not current_user:
-            raise HTTPException(status_code=401, detail="Authentication required")
 
     result = BillingService.cancel_subscription(
         user=current_user,
@@ -260,13 +235,11 @@ def cancel_subscription(
 def simulate_failed_payment(
     data: SimulationActionRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """Simulate a failed recurring charge (e.g. expired card, insufficient funds)."""
-    if not current_user:
-        current_user = db.query(User).filter(User.email == "demo@resumeiq.ai").first()
-        if not current_user:
-            raise HTTPException(status_code=401, detail="Authentication required")
+    if settings.is_production:
+        raise HTTPException(status_code=403, detail="Billing simulation is disabled in production.")
 
     result = BillingService.simulate_payment_failure(
         user=current_user,
@@ -279,13 +252,11 @@ def simulate_failed_payment(
 @router.post("/simulate/trial-expiration")
 def simulate_trial_expiration(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """Simulate trial expiring and reverting user to Free tier."""
-    if not current_user:
-        current_user = db.query(User).filter(User.email == "demo@resumeiq.ai").first()
-        if not current_user:
-            raise HTTPException(status_code=401, detail="Authentication required")
+    if settings.is_production:
+        raise HTTPException(status_code=403, detail="Billing simulation is disabled in production.")
 
     result = BillingService.simulate_trial_expiration(user=current_user, db=db)
     return result

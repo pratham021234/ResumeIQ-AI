@@ -1,8 +1,8 @@
 import uuid
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from app.api.deps import get_db, get_current_user_optional
+from app.api.deps import get_db, get_current_user
 from app.models.models import CoverLetter, Resume, ResumeVersion, JobDescription, User
 from app.schemas.schemas import (
     BulletImproveRequest, BulletImproveResponse,
@@ -19,19 +19,22 @@ router = APIRouter(prefix="/ai", tags=["AI Engine"])
 def tailor_resume_endpoint(
     data: ResumeTailorRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
-    if current_user:
-        from app.services.billing_service import BillingService
-        allowed, reason = BillingService.check_feature_access(current_user, "tailor", db)
-        if not allowed:
-            raise HTTPException(status_code=403, detail=reason or "AI Resume Tailor requires a Pro Pass.")
-        BillingService.increment_ai_generation(str(current_user.id), db)
+    from app.services.billing_service import BillingService
+    allowed, reason = BillingService.check_feature_access(current_user, "tailor", db)
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason or "AI Resume Tailor requires a Pro Pass.")
+    BillingService.increment_ai_generation(str(current_user.id), db)
 
     resume_text = data.resume_text or ""
-    if not resume_text and data.resume_id:
+    if data.resume_id:
         r = db.query(Resume).filter(Resume.id == data.resume_id).first()
-        if r is not None and r.raw_text is not None:
+        if not r:
+            raise HTTPException(status_code=404, detail="Resume not found.")
+        if str(r.user_id) != str(current_user.id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this resume.")
+        if not resume_text and r.raw_text is not None:
             resume_text = str(r.raw_text)
     
     if not resume_text.strip():
@@ -86,7 +89,10 @@ def tailor_resume_endpoint(
     )
 
 @router.post("/improve-bullet", response_model=BulletImproveResponse)
-def improve_bullet(data: BulletImproveRequest):
+def improve_bullet(
+    data: BulletImproveRequest,
+    current_user: User = Depends(get_current_user)
+):
     if not data.bullet or not data.bullet.strip():
         raise HTTPException(status_code=400, detail="Bullet point text cannot be empty.")
     result = AIService.improve_bullet(
@@ -97,7 +103,10 @@ def improve_bullet(data: BulletImproveRequest):
     return BulletImproveResponse(**result)
 
 @router.post("/rewrite", response_model=TextRewriteResponse)
-def rewrite_text(data: TextRewriteRequest):
+def rewrite_text(
+    data: TextRewriteRequest,
+    current_user: User = Depends(get_current_user)
+):
     if not data.text or not data.text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty.")
     result = AIService.rewrite_section(
@@ -111,19 +120,22 @@ def rewrite_text(data: TextRewriteRequest):
 def create_cover_letter(
     data: CoverLetterRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
-    if current_user:
-        from app.services.billing_service import BillingService
-        allowed, reason = BillingService.check_feature_access(current_user, "cover_letter", db)
-        if not allowed:
-            raise HTTPException(status_code=403, detail=reason or "Cover Letter Generator requires a Pro Pass.")
-        BillingService.increment_ai_generation(str(current_user.id), db)
+    from app.services.billing_service import BillingService
+    allowed, reason = BillingService.check_feature_access(current_user, "cover_letter", db)
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason or "Cover Letter Generator requires a Pro Pass.")
+    BillingService.increment_ai_generation(str(current_user.id), db)
 
     resume_text = data.resume_text or ""
-    if not resume_text and data.resume_id:
+    if data.resume_id:
         r = db.query(Resume).filter(Resume.id == data.resume_id).first()
-        if r is not None and r.raw_text is not None:
+        if not r:
+            raise HTTPException(status_code=404, detail="Resume not found.")
+        if str(r.user_id) != str(current_user.id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this resume.")
+        if not resume_text and r.raw_text is not None:
             resume_text = str(r.raw_text)
 
     result = AIService.generate_cover_letter(
@@ -161,13 +173,10 @@ def create_cover_letter(
 @router.get("/cover-letters", response_model=List[CoverLetterResponse])
 def list_cover_letters(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
-    user_id = str(current_user.id) if current_user and current_user.id is not None else None
-    if user_id is not None:
-        cls = db.query(CoverLetter).filter((CoverLetter.user_id == user_id) | (CoverLetter.user_id.is_(None))).order_by(CoverLetter.created_at.desc()).all()
-    else:
-        cls = db.query(CoverLetter).order_by(CoverLetter.created_at.desc()).all()
+    user_id = str(current_user.id)
+    cls = db.query(CoverLetter).filter(CoverLetter.user_id == user_id).order_by(CoverLetter.created_at.desc()).all()
     return [
         CoverLetterResponse(
             id=str(c.id),

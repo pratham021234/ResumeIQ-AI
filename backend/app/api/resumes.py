@@ -3,7 +3,7 @@ import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
-from app.api.deps import get_db, get_current_user_optional
+from app.api.deps import get_db, get_current_user
 from app.models.models import Resume, ResumeVersion, User, Analysis, CoverLetter
 from app.schemas.schemas import ResumeOut, ResumeUpdate
 from app.parsers.resume_parser import ResumeParser
@@ -19,7 +19,7 @@ async def upload_resume(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     # Validate extension
     filename = file.filename or "resume.pdf"
@@ -54,7 +54,7 @@ async def upload_resume(
         )
 
     resume_title = title or os.path.splitext(filename)[0].replace("_", " ").title()
-    user_id = current_user.id if current_user else None
+    user_id = str(current_user.id)
 
     # Save to database
     resume = Resume(
@@ -94,24 +94,23 @@ async def upload_resume(
 @router.get("", response_model=List[ResumeOut])
 def get_all_resumes(
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
-    user_id = str(current_user.id) if current_user and current_user.id is not None else None
-    if user_id is not None:
-        resumes = db.query(Resume).filter((Resume.user_id == user_id) | (Resume.user_id.is_(None))).order_by(Resume.created_at.desc()).all()
-    else:
-        resumes = db.query(Resume).order_by(Resume.created_at.desc()).all()
+    user_id = str(current_user.id)
+    resumes = db.query(Resume).filter(Resume.user_id == user_id).order_by(Resume.created_at.desc()).all()
     return [ResumeOut.model_validate(r) for r in resumes]
 
 @router.get("/{resume_id}", response_model=ResumeOut)
 def get_resume(
     resume_id: str,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
     if not resume:
         raise HTTPException(status_code=404, detail="Resume not found")
+    if str(resume.user_id) != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this resume")
     return ResumeOut.model_validate(resume)
 
 @router.put("/{resume_id}", response_model=ResumeOut)
@@ -119,11 +118,13 @@ def update_resume(
     resume_id: str,
     data: ResumeUpdate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
     if not resume:
         raise HTTPException(status_code=404, detail="Resume not found")
+    if str(resume.user_id) != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to modify this resume")
 
     if data.title:
         setattr(resume, "title", data.title)
@@ -152,13 +153,15 @@ def update_resume(
 def duplicate_resume(
     resume_id: str,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     source = db.query(Resume).filter(Resume.id == resume_id).first()
     if not source:
         raise HTTPException(status_code=404, detail="Source resume not found")
+    if str(source.user_id) != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to duplicate this resume")
 
-    user_id = current_user.id if current_user else None
+    user_id = str(current_user.id)
     new_resume = Resume(
         id=str(uuid.uuid4()),
         user_id=user_id,
@@ -192,11 +195,13 @@ def duplicate_resume(
 def delete_resume(
     resume_id: str,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     resume = db.query(Resume).filter(Resume.id == resume_id).first()
     if not resume:
         raise HTTPException(status_code=404, detail="Resume not found")
+    if str(resume.user_id) != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to delete this resume")
 
     try:
         # Nullify any cover letter foreign keys

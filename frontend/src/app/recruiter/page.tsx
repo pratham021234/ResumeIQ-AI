@@ -65,68 +65,45 @@ export default function RecruiterPortalPage() {
   const [selectedCandidateDetail, setSelectedCandidateDetail] = useState<CandidateDetail | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
 
+  const loadRecruiterWorkspace = async () => {
+    const liveJobs = await api.getRecruiterJobs();
+    setJobs(liveJobs);
+    if (liveJobs.length > 0) {
+      setSelectedJobId((prev) => prev || liveJobs[0].id);
+    } else {
+      setSelectedJobId('');
+    }
+
+    const liveCandidates = await api.getRankedCandidates();
+    setCandidates(liveCandidates);
+  };
+
   // Load user & recruiter data on mount
   useEffect(() => {
     const checkRecruiterAuthAndLoadData = async () => {
       try {
-        let storedUser: UserType | null = null;
+        if (!api.hasToken()) {
+          setUser(null);
+          setIsAuthModalOpen(true);
+          return;
+        }
+
+        const verifiedUser = await api.getMe();
+        if (!verifiedUser.is_recruiter) {
+          setUser(null);
+          setIsAuthModalOpen(true);
+          return;
+        }
+
+        setUser(verifiedUser);
         if (typeof window !== 'undefined') {
-          const rawUser = localStorage.getItem('resumeiq_user');
-          if (rawUser) {
-            try {
-              storedUser = JSON.parse(rawUser);
-            } catch {}
-          }
+          localStorage.setItem('resumeiq_user', JSON.stringify(verifiedUser));
         }
 
-        // Auto authenticate as recruiter if in demo session
-        if (!storedUser || !storedUser.is_recruiter) {
-          const demoRecruiter: UserType = {
-            id: 'recruiter-demo-elena',
-            email: 'recruiter@resumeiq.ai',
-            full_name: 'Elena Rostova (Recruiter)',
-            plan: 'enterprise',
-            is_recruiter: true,
-            created_at: new Date().toISOString(),
-          };
-          setUser(demoRecruiter);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('resumeiq_user', JSON.stringify(demoRecruiter));
-          }
-        } else {
-          setUser(storedUser);
-        }
-
-        // Fetch live jobs from backend
-        try {
-          const liveJobs = await api.getRecruiterJobs();
-          if (liveJobs && liveJobs.length > 0) {
-            setJobs(liveJobs);
-            if (!selectedJobId) {
-              setSelectedJobId(liveJobs[0].id);
-            }
-          } else {
-            setJobs(DEMO_RECRUITER_JOBS);
-            setSelectedJobId(DEMO_RECRUITER_JOBS[0].id);
-          }
-        } catch {
-          setJobs(DEMO_RECRUITER_JOBS);
-          setSelectedJobId(DEMO_RECRUITER_JOBS[0].id);
-        }
-
-        // Fetch live candidates from backend
-        try {
-          const liveCandidates = await api.getRankedCandidates();
-          if (liveCandidates && liveCandidates.length > 0) {
-            setCandidates(liveCandidates);
-          } else {
-            setCandidates(DEMO_RANKED_CANDIDATES);
-          }
-        } catch {
-          setCandidates(DEMO_RANKED_CANDIDATES);
-        }
-      } catch (err) {
-        console.warn('Error loading recruiter portal state:', err);
+        await loadRecruiterWorkspace();
+      } catch {
+        setUser(null);
+        setIsAuthModalOpen(true);
       } finally {
         setIsAuthChecking(false);
       }
@@ -395,9 +372,14 @@ export default function RecruiterPortalPage() {
 
       <RecruiterAuthModal
         isOpen={isAuthModalOpen}
-        onSuccess={(authenticatedUser) => {
+        onSuccess={async (authenticatedUser) => {
           setUser(authenticatedUser);
           setIsAuthModalOpen(false);
+          try {
+            await loadRecruiterWorkspace();
+          } catch {
+            // Let page-level actions surface fetch errors
+          }
         }}
         onCancel={() => {
           setIsAuthModalOpen(false);

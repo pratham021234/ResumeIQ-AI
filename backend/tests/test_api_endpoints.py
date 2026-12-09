@@ -57,7 +57,22 @@ class TestAPIEndpoints:
         assert response.status_code == 404
 
     def test_get_nonexistent_analysis(self, client: TestClient):
-        response = client.get("/api/analysis/nonexistent-analysis-id")
+        unauth_resp = client.get("/api/analysis/nonexistent-analysis-id")
+        assert unauth_resp.status_code == 401
+
+        signup = client.post(
+            "/api/auth/signup",
+            json={
+                "email": "analysis-check@example.com",
+                "password": "StrongPassword123!",
+                "full_name": "Analysis Check",
+            },
+        )
+        token = signup.json()["access_token"]
+        response = client.get(
+            "/api/analysis/nonexistent-analysis-id",
+            headers={"Authorization": f"Bearer {token}"},
+        )
         assert response.status_code == 404
 
     def test_recruiter_status_endpoint(self, client: TestClient):

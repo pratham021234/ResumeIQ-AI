@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ShieldCheck, ArrowRight, Sparkles, Check } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 
 export default function SignUpPage() {
   const router = useRouter();
@@ -26,20 +26,25 @@ export default function SignUpPage() {
         full_name: fullName,
       });
       router.push('/dashboard');
-    } catch (err: any) {
-      setError(err?.message || 'Failed to create account.');
+    } catch (err: unknown) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 400 || err.status === 422)) {
+        setError(err.message);
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to create account.');
+      }
     } finally {
       setLoading(false);
     }
   };
 
   const handleDemoLogin = async () => {
+    setError(null);
     setLoading(true);
     try {
       await api.demoLogin();
       router.push('/dashboard');
-    } catch (err: any) {
-      setError(err?.message || 'Demo login failed');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Demo login failed.');
     } finally {
       setLoading(false);
     }

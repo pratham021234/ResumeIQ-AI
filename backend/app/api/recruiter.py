@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File,
 from fastapi.responses import StreamingResponse, FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_current_user_optional, get_current_user
+from app.api.deps import get_db, get_current_recruiter
 from app.models.models import (
     User, Resume, JobDescription, Analysis,
     AnalysisScore, SkillGap, KeywordMatch, Recommendation
@@ -121,12 +121,13 @@ def extract_candidate_meta(parsed_resume: Dict[str, Any], filename: str) -> Dict
 # --- RECRUITER AUTHENTICATION ---
 @router.post("/auth/demo-login", response_model=Token)
 def recruiter_demo_login(db: Session = Depends(get_db)):
-    """Secure 1-click demo authentication for the Recruiter Portal."""
+    """1-click demo authentication for the Recruiter Portal (development/testing only)."""
+    if settings.is_production:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo login is disabled in production."
+        )
     user = db.query(User).filter(User.email == "recruiter@resumeiq.ai").first()
-    if not user:
-        from app.services.seed_data import seed_database
-        seed_database(db)
-        user = db.query(User).filter(User.email == "recruiter@resumeiq.ai").first()
     if not user:
         user = User(
             id=str(uuid.uuid4()),
@@ -149,32 +150,20 @@ def recruiter_demo_login(db: Session = Depends(get_db)):
 
 @router.post("/auth/login", response_model=Token)
 def recruiter_login(data: UserLogin, db: Session = Depends(get_db)):
-    # Check if recruiter exists
-    user = db.query(User).filter(User.email == data.email).first()
-    
-    # Demo recruiter account fallback
-    if not user and data.email == "recruiter@resumeiq.ai" and verify_password(data.password, get_password_hash("password123")):
-        user = User(
-            id=str(uuid.uuid4()),
-            email="recruiter@resumeiq.ai",
-            hashed_password=get_password_hash("password123"),
-            full_name="Elena Rostova (Recruiter)",
-            plan="enterprise",
-            is_recruiter=True
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
+    normalized_email = data.email.strip().lower()
+    user = db.query(User).filter(User.email == normalized_email).first()
 
     if not user or not verify_password(data.password, str(user.hashed_password)):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect recruiter email or password"
+            detail="Incorrect email or password."
         )
-    
+
     if not bool(user.is_recruiter):
-        setattr(user, "is_recruiter", True)
-        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recruiter privileges required"
+        )
 
     access_token = create_access_token(subject=str(user.id))
     return Token(
@@ -185,30 +174,9 @@ def recruiter_login(data: UserLogin, db: Session = Depends(get_db)):
 
 @router.post("/auth/signup", response_model=Token)
 def recruiter_signup(data: UserLogin, full_name: Optional[str] = None, db: Session = Depends(get_db)):
-    existing = db.query(User).filter(User.email == data.email).first()
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A user with this email address already exists"
-        )
-    
-    new_user = User(
-        id=str(uuid.uuid4()),
-        email=data.email,
-        hashed_password=get_password_hash(data.password),
-        full_name=full_name or "Talent Acquisition Partner",
-        plan="enterprise",
-        is_recruiter=True
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-
-    access_token = create_access_token(subject=str(new_user.id))
-    return Token(
-        access_token=access_token,
-        token_type="bearer",
-        user=UserOut.model_validate(new_user)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Recruiter privileges cannot be self-assigned during signup."
     )
 
 @router.get("/status")
@@ -220,11 +188,23 @@ def check_recruiter_status():
 
 # --- JOB OPENINGS MANAGEMENT ---
 @router.get("/jobs", response_model=List[RecruiterJobOut])
-def list_recruiter_jobs(db: Session = Depends(get_db)):
-    jobs = db.query(JobDescription).order_by(JobDescription.created_at.desc()).all()
+def list_recruiter_jobs(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
+    jobs = (
+        db.query(JobDescription)
+        .filter(JobDescription.user_id == str(current_user.id))
+        .order_by(JobDescription.created_at.desc())
+        .all()
+    )
     results = []
     for j in jobs:
-        analyses = db.query(Analysis).filter(Analysis.job_id == j.id).all()
+        analyses = (
+            db.query(Analysis)
+            .filter(Analysis.job_id == j.id, Analysis.user_id == str(current_user.id))
+            .all()
+        )
         cand_count = len(analyses)
         avg_score = round(sum(float(str(a.overall_ats_score)) for a in analyses) / cand_count, 1) if cand_count > 0 else 0.0
         
@@ -250,12 +230,12 @@ def list_recruiter_jobs(db: Session = Depends(get_db)):
 def create_recruiter_job(
     data: RecruiterJobCreate,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_recruiter)
 ):
     if not data.title.strip() or not data.company.strip() or not data.description.strip():
         raise HTTPException(status_code=400, detail="Title, company, and description are required.")
 
-    user_id = str(current_user.id) if current_user and current_user.id is not None else None
+    user_id = str(current_user.id)
     
     # Extract keywords
     extracted = extract_keywords_from_jd(data.description)
@@ -290,12 +270,22 @@ def create_recruiter_job(
     )
 
 @router.get("/jobs/{job_id}", response_model=RecruiterJobOut)
-def get_recruiter_job(job_id: str, db: Session = Depends(get_db)):
+def get_recruiter_job(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
     j = db.query(JobDescription).filter(JobDescription.id == job_id).first()
     if not j:
         raise HTTPException(status_code=404, detail="Job opening not found")
-    
-    analyses = db.query(Analysis).filter(Analysis.job_id == j.id).all()
+    if str(j.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to access this job opening")
+
+    analyses = (
+        db.query(Analysis)
+        .filter(Analysis.job_id == j.id, Analysis.user_id == str(current_user.id))
+        .all()
+    )
     cand_count = len(analyses)
     avg_score = round(sum(float(str(a.overall_ats_score)) for a in analyses) / cand_count, 1) if cand_count > 0 else 0.0
 
@@ -313,10 +303,16 @@ def get_recruiter_job(job_id: str, db: Session = Depends(get_db)):
     )
 
 @router.delete("/jobs/{job_id}")
-def delete_recruiter_job(job_id: str, db: Session = Depends(get_db)):
+def delete_recruiter_job(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
     j = db.query(JobDescription).filter(JobDescription.id == job_id).first()
     if not j:
         raise HTTPException(status_code=404, detail="Job opening not found")
+    if str(j.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to delete this job opening")
     db.delete(j)
     db.commit()
     return {"message": "Job opening deleted successfully"}
@@ -327,7 +323,7 @@ async def screen_batch_resumes(
     job_id: str = Form(...),
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_recruiter)
 ):
     if not files or len(files) == 0:
         raise HTTPException(status_code=400, detail="Please upload at least 1 resume.")
@@ -337,8 +333,10 @@ async def screen_batch_resumes(
     job = db.query(JobDescription).filter(JobDescription.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Target job description not found")
+    if str(job.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to screen candidates for this job opening")
 
-    user_id = str(current_user.id) if current_user and current_user.id is not None else None
+    user_id = str(current_user.id)
     screened_candidates = []
 
     for file in files:
@@ -493,9 +491,12 @@ def fetch_ranked_candidates(
     experience_level: Optional[str] = None,
     education: Optional[str] = None,
     search: Optional[str] = None,
-    sort_by: Optional[str] = "ats_score"
+    sort_by: Optional[str] = "ats_score",
+    user_id: Optional[str] = None
 ) -> List[CandidateRankingItem]:
     query = db.query(Analysis)
+    if user_id is not None:
+        query = query.filter(Analysis.user_id == user_id)
     if job_id:
         query = query.filter(Analysis.job_id == job_id)
     if min_score is not None and min_score > 0:
@@ -593,8 +594,15 @@ def get_ranked_candidates(
     education: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     sort_by: Optional[str] = Query("ats_score"), # ats_score, match_score, skill_match, experience_match
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
 ):
+    if job_id:
+        job = db.query(JobDescription).filter(JobDescription.id == job_id).first()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job opening not found")
+        if str(job.user_id) != str(current_user.id):
+            raise HTTPException(status_code=403, detail="Not authorized to access candidates for this job opening")
     return fetch_ranked_candidates(
         db=db,
         job_id=job_id,
@@ -604,15 +612,22 @@ def get_ranked_candidates(
         experience_level=experience_level,
         education=education,
         search=search,
-        sort_by=sort_by
+        sort_by=sort_by,
+        user_id=str(current_user.id)
     )
 
 # --- CANDIDATE DETAIL VIEW ---
 @router.get("/candidates/{analysis_id}", response_model=CandidateDetailOut)
-def get_candidate_detail(analysis_id: str, db: Session = Depends(get_db)):
+def get_candidate_detail(
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
+):
     a = db.query(Analysis).filter(Analysis.id == analysis_id).first()
     if not a:
         raise HTTPException(status_code=404, detail="Candidate analysis not found")
+    if str(a.user_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to view this candidate")
 
     r = db.query(Resume).filter(Resume.id == a.resume_id).first()
     j = db.query(JobDescription).filter(JobDescription.id == a.job_id).first()
@@ -674,9 +689,16 @@ def get_candidate_detail(analysis_id: str, db: Session = Depends(get_db)):
 @router.get("/export/csv")
 def export_candidates_csv(
     job_id: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
 ):
-    candidates = fetch_ranked_candidates(db=db, job_id=job_id)
+    if job_id:
+        j = db.query(JobDescription).filter(JobDescription.id == job_id).first()
+        if not j:
+            raise HTTPException(status_code=404, detail="Job opening not found")
+        if str(j.user_id) != str(current_user.id):
+            raise HTTPException(status_code=403, detail="Not authorized to export candidates for this job opening")
+    candidates = fetch_ranked_candidates(db=db, job_id=job_id, user_id=str(current_user.id))
     
     output = io.StringIO()
     writer = csv.writer(output)
@@ -716,17 +738,21 @@ def export_candidates_csv(
 @router.get("/export/pdf")
 def export_candidates_pdf(
     job_id: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_recruiter)
 ):
-    candidates = fetch_ranked_candidates(db=db, job_id=job_id)
-    
     job_title = "All Active Openings"
     company = "ResumeIQ Recruiter Portal"
     if job_id:
         j = db.query(JobDescription).filter(JobDescription.id == job_id).first()
-        if j:
-            job_title = str(j.title)
-            company = str(j.company)
+        if not j:
+            raise HTTPException(status_code=404, detail="Job opening not found")
+        if str(j.user_id) != str(current_user.id):
+            raise HTTPException(status_code=403, detail="Not authorized to export candidates for this job opening")
+        job_title = str(j.title)
+        company = str(j.company)
+
+    candidates = fetch_ranked_candidates(db=db, job_id=job_id, user_id=str(current_user.id))
 
     cand_dicts = [c.model_dump() for c in candidates]
     output_path = os.path.join(settings.UPLOAD_DIR, f"recruiter_leaderboard_{uuid.uuid4().hex}.pdf")

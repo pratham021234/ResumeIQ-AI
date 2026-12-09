@@ -36,10 +36,24 @@ const API_BASE = env.NEXT_PUBLIC_API_URL;
 
 
 
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 class ApiClient {
   private getToken(): string | null {
     if (typeof window === 'undefined') return null;
     return localStorage.getItem('resumeiq_token');
+  }
+
+  public hasToken(): boolean {
+    return Boolean(this.getToken());
   }
 
   public setToken(token: string) {
@@ -83,7 +97,15 @@ class ApiClient {
         } catch {
           errMessage = response.statusText;
         }
-        throw new Error(errMessage);
+        if (
+          response.status === 401 &&
+          !endpoint.startsWith('/auth/login') &&
+          !endpoint.startsWith('/auth/signup') &&
+          !endpoint.startsWith('/recruiter/auth/login')
+        ) {
+          this.clearToken();
+        }
+        throw new ApiError(errMessage || 'Request failed', response.status);
       }
 
       return (await response.json()) as T;
@@ -100,6 +122,9 @@ class ApiClient {
       body: JSON.stringify(data),
     });
     this.setToken(res.access_token);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
+    }
     return res;
   }
 
@@ -109,29 +134,21 @@ class ApiClient {
       body: JSON.stringify(data),
     });
     this.setToken(res.access_token);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
+    }
     return res;
   }
 
   async demoLogin(): Promise<{ access_token: string; user: User }> {
-    try {
-      const res = await this.request<{ access_token: string; user: User }>('/auth/demo-login', {
-        method: 'POST',
-      });
-      this.setToken(res.access_token);
-      return res;
-    } catch {
-      // Fallback local demo session
-      const mockUser: User = {
-        id: 'demo-user-1',
-        email: 'demo@resumeiq.ai',
-        full_name: 'Alex Rivera',
-        plan: 'pro',
-        is_recruiter: false,
-        created_at: '2026-10-07T12:00:00Z',
-      };
-      this.setToken('demo-token');
-      return { access_token: 'demo-token', user: mockUser };
+    const res = await this.request<{ access_token: string; user: User }>('/auth/demo-login', {
+      method: 'POST',
+    });
+    this.setToken(res.access_token);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
     }
+    return res;
   }
 
   async getMe(): Promise<User> {
@@ -330,30 +347,14 @@ class ApiClient {
 
   // --- RECRUITER PORTAL API ---
   async recruiterDemoLogin(): Promise<{ access_token: string; user: User }> {
-    try {
-      const res = await this.request<{ access_token: string; user: User }>('/recruiter/auth/demo-login', {
-        method: 'POST',
-      });
-      this.setToken(res.access_token);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
-      }
-      return res;
-    } catch {
-      const demoRecruiter: User = {
-        id: 'recruiter-demo-elena',
-        email: 'recruiter@resumeiq.ai',
-        full_name: 'Elena Rostova (Recruiter)',
-        plan: 'enterprise',
-        is_recruiter: true,
-        created_at: new Date().toISOString(),
-      };
-      this.setToken('demo-recruiter-token');
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('resumeiq_user', JSON.stringify(demoRecruiter));
-      }
-      return { access_token: 'demo-recruiter-token', user: demoRecruiter };
+    const res = await this.request<{ access_token: string; user: User }>('/recruiter/auth/demo-login', {
+      method: 'POST',
+    });
+    this.setToken(res.access_token);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
     }
+    return res;
   }
 
   async recruiterLogin(data: { email: string; password: string }): Promise<{ access_token: string; user: User }> {
