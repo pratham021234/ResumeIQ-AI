@@ -1,22 +1,58 @@
 import os
-import io
-from typing import Dict, Any
+import re
+from typing import Dict, Any, List
+from xml.sax.saxutils import escape as xml_escape
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
 from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, KeepTogether
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
+
+_XML_ENTITIES = {'"': "&quot;", "'": "&apos;"}
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
 
 def create_table_style(commands: Any) -> TableStyle:
     """Helper to instantiate TableStyle without reportlab-stubs type inference union mismatches."""
     return TableStyle(commands)
 
+
+def escape_pdf_text(value: Any, default: str = "", max_length: int = 1500) -> str:
+    """Escape untrusted dynamic text once for safe inclusion inside ReportLab Paragraph markup."""
+    if value is None:
+        raw = default
+    else:
+        raw = str(value)
+        if not raw:
+            raw = default
+
+    cleaned = _CONTROL_CHARS_RE.sub("", raw)
+    if max_length > 3 and len(cleaned) > max_length:
+        cleaned = cleaned[: max_length - 3] + "..."
+
+    return xml_escape(cleaned, entities=_XML_ENTITIES)
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if value is None:
+        return default
+    try:
+        num = float(value)
+        if num != num:  # NaN check
+            return default
+        return num
+    except (TypeError, ValueError):
+        return default
+
+
 class PDFReportService:
     @staticmethod
     def generate_analysis_pdf(analysis_data: Dict[str, Any], output_path: str) -> str:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        parent_dir = os.path.dirname(output_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         doc = SimpleDocTemplate(
             output_path,
             pagesize=letter,
@@ -27,7 +63,7 @@ class PDFReportService:
         )
 
         styles = getSampleStyleSheet()
-        
+
         # Custom styles
         title_style = ParagraphStyle(
             'ReportTitle',
@@ -37,7 +73,7 @@ class PDFReportService:
             leading=26,
             textColor=colors.HexColor("#0f172a")
         )
-        
+
         subtitle_style = ParagraphStyle(
             'ReportSubtitle',
             parent=styles['Normal'],
@@ -68,12 +104,15 @@ class PDFReportService:
         )
 
         story = []
+        data = analysis_data if isinstance(analysis_data, dict) else {}
 
         # Header Banner
+        raw_created = data.get("created_at")
+        created_date = escape_pdf_text(str(raw_created)[:10] if raw_created else "Today", default="Today", max_length=32)
         header_data = [
             [
                 Paragraph("<b>ResumeIQ AI</b> — ATS Audit Report", title_style),
-                Paragraph(f"Generated: <b>{analysis_data.get('created_at', 'Today')[:10]}</b>", subtitle_style)
+                Paragraph(f"Generated: <b>{created_date}</b>", subtitle_style)
             ]
         ]
         header_table = Table(header_data, colWidths=[5.0*inch, 2.2*inch])
@@ -86,15 +125,15 @@ class PDFReportService:
         story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#e2e8f0"), spaceAfter=12))
 
         # Target Role & Resume Metadata Card
-        resume_name = analysis_data.get("resume_title") or "Candidate Resume.pdf"
-        job_title = analysis_data.get("job_title") or "Software Engineer"
-        company = analysis_data.get("company_name") or "Target Company"
-        
+        resume_name = escape_pdf_text(data.get("resume_title"), default="Candidate Resume.pdf", max_length=200)
+        job_title = escape_pdf_text(data.get("job_title"), default="Software Engineer", max_length=200)
+        company = escape_pdf_text(data.get("company_name"), default="Target Company", max_length=200)
+
         meta_data = [
             [
-                Paragraph("<b>Resume:</b> " + resume_name, body_style),
-                Paragraph("<b>Target Role:</b> " + job_title, body_style),
-                Paragraph("<b>Company:</b> " + company, body_style)
+                Paragraph(f"<b>Resume:</b> {resume_name}", body_style),
+                Paragraph(f"<b>Target Role:</b> {job_title}", body_style),
+                Paragraph(f"<b>Company:</b> {company}", body_style)
             ]
         ]
         meta_table = Table(meta_data, colWidths=[2.4*inch, 2.5*inch, 2.3*inch])
@@ -108,12 +147,12 @@ class PDFReportService:
         story.append(Spacer(1, 12))
 
         # Core Metrics Overview (4 score cards)
-        ats_score = analysis_data.get("overall_ats_score", 0)
-        job_match = analysis_data.get("job_match_score", 0)
-        keyword_match = analysis_data.get("keyword_match_score", 0)
-        quality_score = analysis_data.get("quality_score", 0)
+        ats_score = _safe_float(data.get("overall_ats_score"), 0.0)
+        job_match = _safe_float(data.get("job_match_score"), 0.0)
+        keyword_match = _safe_float(data.get("keyword_match_score"), 0.0)
+        quality_score = _safe_float(data.get("quality_score"), 0.0)
 
-        def get_score_color(score):
+        def get_score_color(score: float):
             if score >= 80: return colors.HexColor("#10b981") # emerald
             if score >= 70: return colors.HexColor("#3b82f6") # blue
             if score >= 60: return colors.HexColor("#f59e0b") # amber
@@ -139,18 +178,34 @@ class PDFReportService:
         story.append(Spacer(1, 14))
 
         # Executive Summary
-        if analysis_data.get("summary"):
-            story.append(Paragraph("<b>Executive Assessment</b>", section_heading))
-            story.append(Paragraph(analysis_data.get("summary", ""), body_style))
-            story.append(Spacer(1, 10))
+        raw_summary = data.get("summary")
+        if raw_summary:
+            safe_summary = escape_pdf_text(raw_summary, max_length=2500)
+            if safe_summary:
+                story.append(Paragraph("<b>Executive Assessment</b>", section_heading))
+                story.append(Paragraph(safe_summary, body_style))
+                story.append(Spacer(1, 10))
 
         # Missing Keywords & Gap Table
-        keywords = analysis_data.get("keywords", [])
-        critical_kw = [k["keyword"] for k in keywords if k["category"] == "Critical Missing"]
-        recommended_kw = [k["keyword"] for k in keywords if k["category"] == "Recommended"]
-        found_kw = [k["keyword"] for k in keywords if k["category"] == "Already Found"]
+        raw_keywords = data.get("keywords")
+        keywords = raw_keywords if isinstance(raw_keywords, list) else []
+        critical_kw = [
+            escape_pdf_text(k.get("keyword"), max_length=120)
+            for k in keywords
+            if isinstance(k, dict) and k.get("category") == "Critical Missing" and k.get("keyword")
+        ]
+        recommended_kw = [
+            escape_pdf_text(k.get("keyword"), max_length=120)
+            for k in keywords
+            if isinstance(k, dict) and k.get("category") == "Recommended" and k.get("keyword")
+        ]
+        found_kw = [
+            escape_pdf_text(k.get("keyword"), max_length=120)
+            for k in keywords
+            if isinstance(k, dict) and k.get("category") == "Already Found" and k.get("keyword")
+        ]
 
-        story.append(Paragraph("<b>Keyword & Technical Coverage</b>", section_heading))
+        story.append(Paragraph("<b>Keyword &amp; Technical Coverage</b>", section_heading))
         kw_rows = [
             [
                 Paragraph("<font color='#b91c1c'><b>Critical Missing:</b></font>", body_style),
@@ -176,22 +231,37 @@ class PDFReportService:
         story.append(Spacer(1, 12))
 
         # Formatting Audit Findings
-        issues = analysis_data.get("issues", [])
+        raw_issues = data.get("issues")
+        issues = raw_issues if isinstance(raw_issues, list) else []
         if issues:
-            story.append(Paragraph("<b>ATS Formatting & Structural Compliance</b>", section_heading))
+            story.append(Paragraph("<b>ATS Formatting &amp; Structural Compliance</b>", section_heading))
             audit_rows = [
                 [
                     Paragraph("<b>Audit Category</b>", body_style),
                     Paragraph("<b>Status</b>", body_style),
-                    Paragraph("<b>Finding & Action</b>", body_style)
+                    Paragraph("<b>Finding &amp; Action</b>", body_style)
                 ]
             ]
             for iss in issues[:6]:
-                status_color = "#10b981" if iss["severity"] == "Passed" else ("#f59e0b" if iss["severity"] == "Warning" else "#ef4444")
+                if not isinstance(iss, dict):
+                    continue
+                raw_severity = str(iss.get("severity") or "Info")
+                status_color = (
+                    "#10b981" if raw_severity == "Passed"
+                    else ("#f59e0b" if raw_severity == "Warning" else "#ef4444")
+                )
+                safe_category = escape_pdf_text(iss.get("category"), default="General", max_length=120)
+                safe_severity = escape_pdf_text(raw_severity.upper(), default="INFO", max_length=40)
+                safe_title = escape_pdf_text(iss.get("title"), default="Finding", max_length=250)
+                safe_detail = escape_pdf_text(
+                    iss.get("recommendation") or iss.get("description"),
+                    default="",
+                    max_length=1000,
+                )
                 audit_rows.append([
-                    Paragraph(f"<b>{iss['category']}</b>", body_style),
-                    Paragraph(f"<font color='{status_color}'><b>{iss['severity'].upper()}</b></font>", body_style),
-                    Paragraph(f"<b>{iss['title']}</b>: {iss.get('recommendation') or iss['description']}", body_style)
+                    Paragraph(f"<b>{safe_category}</b>", body_style),
+                    Paragraph(f"<font color='{status_color}'><b>{safe_severity}</b></font>", body_style),
+                    Paragraph(f"<b>{safe_title}</b>: {safe_detail}", body_style)
                 ])
             audit_table = Table(audit_rows, colWidths=[1.8*inch, 1.1*inch, 4.3*inch])
             audit_table.setStyle(create_table_style([
@@ -205,11 +275,17 @@ class PDFReportService:
             story.append(Spacer(1, 12))
 
         # Key Recommendations
-        recs = analysis_data.get("recommendations", [])
+        raw_recs = data.get("recommendations")
+        recs = raw_recs if isinstance(raw_recs, list) else []
         if recs:
             story.append(Paragraph("<b>Priority Action Items</b>", section_heading))
             for i, rec in enumerate(recs[:4], start=1):
-                p_text = f"<b>{i}. [{rec.get('section', 'General')}] {rec.get('title', '')}</b>: {rec.get('action_item', '')}"
+                if not isinstance(rec, dict):
+                    continue
+                safe_section = escape_pdf_text(rec.get("section"), default="General", max_length=120)
+                safe_rec_title = escape_pdf_text(rec.get("title"), default="", max_length=250)
+                safe_action = escape_pdf_text(rec.get("action_item"), default="", max_length=1000)
+                p_text = f"<b>{i}. [{safe_section}] {safe_rec_title}</b>: {safe_action}"
                 story.append(Paragraph(p_text, body_style))
                 story.append(Spacer(1, 4))
 
@@ -231,7 +307,9 @@ class PDFReportService:
         candidates: list,
         output_path: str
     ) -> str:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        parent_dir = os.path.dirname(output_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         doc = SimpleDocTemplate(
             output_path,
             pagesize=letter,
@@ -283,12 +361,19 @@ class PDFReportService:
             textColor=colors.HexColor("#0f172a")
         )
 
+        candidate_list: List[Dict[str, Any]] = [c for c in (candidates or []) if isinstance(c, dict)]
+        safe_job_title = escape_pdf_text(job_title, default="Open Role", max_length=200)
+        safe_company = escape_pdf_text(company, default="Company", max_length=200)
+
         story = []
 
         # Header
-        story.append(Paragraph(f"<b>Candidate Screening Leaderboard</b>", title_style))
+        story.append(Paragraph("<b>Candidate Screening Leaderboard</b>", title_style))
         story.append(Spacer(1, 4))
-        story.append(Paragraph(f"Position: <b>{job_title}</b> at <b>{company}</b> • Screened Candidates: {len(candidates)}", subtitle_style))
+        story.append(Paragraph(
+            f"Position: <b>{safe_job_title}</b> at <b>{safe_company}</b> • Screened Candidates: {len(candidate_list)}",
+            subtitle_style,
+        ))
         story.append(Spacer(1, 12))
         story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#e2e8f0"), spaceAfter=12))
 
@@ -304,13 +389,27 @@ class PDFReportService:
             ]
         ]
 
-        for c in candidates:
-            rank_str = f"#{c.get('rank', '-')}"
-            cand_info = f"<b>{c.get('candidate_name', 'Applicant')}</b><br/><font color='#64748b'>{c.get('email', '')}</font>"
-            ats_str = f"<b>{c.get('ats_score', 0)}</b>"
-            match_str = f"<b>{c.get('match_score', 0)}</b>"
-            strengths_str = "<br/>• ".join([""] + c.get('strengths', [])[:2]) if c.get('strengths') else "Strong profile alignment"
-            concerns_str = "<br/>• ".join([""] + c.get('concerns', [])[:2]) if c.get('concerns') else "None flagged"
+        for c in candidate_list:
+            rank_safe = escape_pdf_text(c.get("rank"), default="-", max_length=20)
+            name_safe = escape_pdf_text(c.get("candidate_name"), default="Applicant", max_length=160)
+            email_safe = escape_pdf_text(c.get("email"), default="", max_length=160)
+            ats_val = _safe_float(c.get("ats_score"), 0.0)
+            match_val = _safe_float(c.get("match_score"), 0.0)
+
+            raw_strengths = c.get("strengths")
+            strengths_items = [s for s in raw_strengths if s is not None][:2] if isinstance(raw_strengths, list) else []
+            safe_strengths = [escape_pdf_text(s, max_length=350) for s in strengths_items if str(s).strip()]
+
+            raw_concerns = c.get("concerns")
+            concerns_items = [con for con in raw_concerns if con is not None][:2] if isinstance(raw_concerns, list) else []
+            safe_concerns = [escape_pdf_text(con, max_length=350) for con in concerns_items if str(con).strip()]
+
+            rank_str = f"#{rank_safe}"
+            cand_info = f"<b>{name_safe}</b><br/><font color='#64748b'>{email_safe}</font>"
+            ats_str = f"<b>{ats_val:.1f}</b>"
+            match_str = f"<b>{match_val:.1f}</b>"
+            strengths_str = "<br/>• ".join([""] + safe_strengths) if safe_strengths else "Strong profile alignment"
+            concerns_str = "<br/>• ".join([""] + safe_concerns) if safe_concerns else "None flagged"
 
             rows.append([
                 Paragraph(rank_str, bold_body),
@@ -336,10 +435,11 @@ class PDFReportService:
         story.append(Spacer(1, 18))
         story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#e2e8f0"), spaceAfter=8))
         story.append(Paragraph(
-            "<font color='#94a3b8' size=8>ResumeIQ AI — Recruiter Talent Intelligence & Batch Screening Engine.</font>",
+            "<font color='#94a3b8' size=8>ResumeIQ AI — Recruiter Talent Intelligence &amp; Batch Screening Engine.</font>",
             body_style
         ))
 
         doc.build(story)
         return output_path
+
 

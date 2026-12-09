@@ -15,26 +15,18 @@ import {
   BatchScreenResponse,
   BillingOverview,
   CheckoutSessionResponse,
+  Subscription,
+  Invoice,
+  Payment,
   CopilotCandidate,
   CopilotEvaluation,
   CopilotJobSummary,
   CopilotAnalytics,
+  ReportMetadata,
 } from '@/types';
-import {
-  DEMO_ANALYSIS,
-  DEMO_STATS,
-  DEMO_TAILOR_RESPONSE,
-  DEMO_BILLING_OVERVIEW,
-  DEMO_COPILOT_JOBS,
-  DEMO_COPILOT_CANDIDATES,
-  DEMO_COPILOT_EVALUATION,
-  DEMO_COPILOT_ANALYTICS,
-} from './demoData';
 import { env } from './env';
 
 const API_BASE = env.NEXT_PUBLIC_API_URL;
-
-
 
 export class ApiError extends Error {
   status: number;
@@ -46,7 +38,11 @@ export class ApiError extends Error {
   }
 }
 
-class ApiClient {
+export function isAuthError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401;
+}
+
+export class ApiClient {
   private getToken(): string | null {
     if (typeof window === 'undefined') return null;
     return localStorage.getItem('resumeiq_token');
@@ -69,6 +65,23 @@ class ApiClient {
     }
   }
 
+  public getStoredUser(): User | null {
+    if (typeof window === 'undefined') return null;
+    const raw = localStorage.getItem('resumeiq_user');
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as User;
+    } catch {
+      return null;
+    }
+  }
+
+  public setStoredUser(user: User) {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('resumeiq_user', JSON.stringify(user));
+    }
+  }
+
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const token = this.getToken();
     const headers: Record<string, string> = {
@@ -83,36 +96,39 @@ class ApiClient {
       headers['Content-Type'] = 'application/json';
     }
 
+    let response: Response;
     try {
-      const response = await fetch(`${API_BASE}${endpoint}`, {
+      response = await fetch(`${API_BASE}${endpoint}`, {
         ...options,
         headers,
       });
+    } catch {
+      throw new ApiError('Unable to reach the server. Please check your connection and try again.', 0);
+    }
 
-      if (!response.ok) {
-        let errMessage = 'An error occurred';
-        try {
-          const errData = await response.json();
-          errMessage = errData.detail || errData.message || response.statusText;
-        } catch {
-          errMessage = response.statusText;
-        }
-        if (
-          response.status === 401 &&
-          !endpoint.startsWith('/auth/login') &&
-          !endpoint.startsWith('/auth/signup') &&
-          !endpoint.startsWith('/recruiter/auth/login')
-        ) {
-          this.clearToken();
-        }
-        throw new ApiError(errMessage || 'Request failed', response.status);
+    if (!response.ok) {
+      let errMessage = 'Request failed';
+      try {
+        const errData = await response.json();
+        errMessage = errData.detail || errData.message || response.statusText || errMessage;
+      } catch {
+        errMessage = response.statusText || errMessage;
       }
 
-      return (await response.json()) as T;
-    } catch (error: any) {
-      console.warn(`API call ${endpoint} failed:`, error?.message);
-      throw error;
+      if (
+        response.status === 401 &&
+        !endpoint.startsWith('/auth/login') &&
+        !endpoint.startsWith('/auth/signup') &&
+        !endpoint.startsWith('/recruiter/auth/login')
+      ) {
+        this.clearToken();
+        throw new ApiError(errMessage || 'Your session has expired. Please sign in again.', 401);
+      }
+
+      throw new ApiError(errMessage, response.status);
     }
+
+    return (await response.json()) as T;
   }
 
   private async downloadAuthenticatedFile(endpoint: string, fallbackFilename: string): Promise<void> {
@@ -122,16 +138,21 @@ class ApiClient {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    const response = await fetch(`${API_BASE}${endpoint}`, {
-      method: 'GET',
-      headers,
-    });
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}${endpoint}`, {
+        method: 'GET',
+        headers,
+      });
+    } catch {
+      throw new ApiError('Unable to reach the server to download the file.', 0);
+    }
 
     if (!response.ok) {
       let errMessage = 'Failed to download file.';
       try {
         const errData = await response.json();
-        errMessage = errData.detail || errData.message || response.statusText;
+        errMessage = errData.detail || errData.message || response.statusText || errMessage;
       } catch {
         errMessage = response.statusText || errMessage;
       }
@@ -141,7 +162,7 @@ class ApiClient {
         throw new ApiError('Your session has expired. Please sign in again to download this file.', 401);
       }
 
-      throw new ApiError(errMessage || 'Failed to download file.', response.status);
+      throw new ApiError(errMessage, response.status);
     }
 
     const disposition = response.headers.get('content-disposition') || '';
@@ -168,9 +189,7 @@ class ApiClient {
       body: JSON.stringify(data),
     });
     this.setToken(res.access_token);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
-    }
+    this.setStoredUser(res.user);
     return res;
   }
 
@@ -180,9 +199,7 @@ class ApiClient {
       body: JSON.stringify(data),
     });
     this.setToken(res.access_token);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
-    }
+    this.setStoredUser(res.user);
     return res;
   }
 
@@ -191,14 +208,14 @@ class ApiClient {
       method: 'POST',
     });
     this.setToken(res.access_token);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
-    }
+    this.setStoredUser(res.user);
     return res;
   }
 
   async getMe(): Promise<User> {
-    return this.request<User>('/auth/me');
+    const user = await this.request<User>('/auth/me');
+    this.setStoredUser(user);
+    return user;
   }
 
   // Resumes
@@ -214,42 +231,31 @@ class ApiClient {
   }
 
   async getResumes(): Promise<Resume[]> {
-    try {
-      return await this.request<Resume[]>('/resumes');
-    } catch {
-      return [
-        {
-          id: 'demo-resume-1',
-          title: 'Alex Rivera — Senior Backend Resume',
-          file_name: 'Alex_Rivera_Senior_Backend_Resume.pdf',
-          file_size: 1048576,
-          file_type: 'application/pdf',
-          created_at: '2026-10-07T12:00:00Z',
-          updated_at: '2026-10-07T12:00:00Z',
-        },
-      ];
-    }
+    return this.request<Resume[]>('/resumes');
   }
 
   async getResume(id: string): Promise<Resume> {
-    return this.request<Resume>(`/resumes/${id}`);
+    return this.request<Resume>(`/resumes/${encodeURIComponent(id)}`);
   }
 
-  async updateResume(id: string, data: { title?: string; raw_text?: string; parsed_sections?: any }): Promise<Resume> {
-    return this.request<Resume>(`/resumes/${id}`, {
+  async updateResume(
+    id: string,
+    data: { title?: string; raw_text?: string; parsed_sections?: Record<string, unknown> },
+  ): Promise<Resume> {
+    return this.request<Resume>(`/resumes/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
   }
 
   async duplicateResume(id: string): Promise<Resume> {
-    return this.request<Resume>(`/resumes/${id}/duplicate`, {
+    return this.request<Resume>(`/resumes/${encodeURIComponent(id)}/duplicate`, {
       method: 'POST',
     });
   }
 
-  async deleteResume(id: string): Promise<{ status: string }> {
-    return this.request<{ status: string }>(`/resumes/${id}`, {
+  async deleteResume(id: string): Promise<{ status: string; message?: string; id?: string }> {
+    return this.request<{ status: string; message?: string; id?: string }>(`/resumes/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
   }
@@ -276,77 +282,45 @@ class ApiClient {
     job_company?: string;
     job_text?: string;
   }): Promise<Analysis> {
-    try {
-      return await this.request<Analysis>('/analysis', {
-        method: 'POST',
-        body: JSON.stringify(data),
-      });
-    } catch {
-      // Return demo analysis with adjusted target company
-      return {
-        ...DEMO_ANALYSIS,
-        job_title: data.job_title || DEMO_ANALYSIS.job_title,
-        company_name: data.job_company || DEMO_ANALYSIS.company_name,
-      };
-    }
+    return this.request<Analysis>('/analysis', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   }
 
   async getAnalysis(id: string): Promise<Analysis> {
-    try {
-      return await this.request<Analysis>(`/analysis/${id}`);
-    } catch {
-      return DEMO_ANALYSIS;
-    }
+    return this.request<Analysis>(`/analysis/${encodeURIComponent(id)}`);
   }
 
   async getSampleAnalysis(): Promise<Analysis> {
-    try {
-      return await this.request<Analysis>('/analysis/demo/sample');
-    } catch {
-      return DEMO_ANALYSIS;
-    }
+    return this.request<Analysis>('/analysis/demo/sample');
   }
 
   async getAllAnalyses(): Promise<Analysis[]> {
-    try {
-      return await this.request<Analysis[]>('/analysis');
-    } catch {
-      return [DEMO_ANALYSIS];
-    }
+    return this.request<Analysis[]>('/analysis');
   }
 
   // Dashboard Stats
   async getDashboardStats(): Promise<DashboardStats> {
-    try {
-      return await this.request<DashboardStats>('/dashboard/stats');
-    } catch {
-      return DEMO_STATS;
-    }
+    return this.request<DashboardStats>('/dashboard/stats');
   }
 
   // AI features
   async improveBullet(bullet: string, style: string = 'achievement', job_context?: string): Promise<BulletImprovement> {
-    try {
-      return await this.request<BulletImprovement>('/ai/improve-bullet', {
-        method: 'POST',
-        body: JSON.stringify({ bullet, style, job_context }),
-      });
-    } catch {
-      // Local high quality rule-based response
-      return {
-        original: bullet,
-        improved: `Architected and deployed scalable REST APIs with FastAPI and PostgreSQL, optimizing response latency by 40% and supporting production-ready application workflows.`,
-        style,
-        changes_made: ['Replaced weak starter verb with active engineering term', 'Added measurable scope and reliability context'],
-        detected_weaknesses: ['Original bullet lacked measured impact and architectural scope'],
-      };
-    }
+    return this.request<BulletImprovement>('/ai/improve-bullet', {
+      method: 'POST',
+      body: JSON.stringify({ bullet, style, job_context }),
+    });
   }
 
-  async rewriteText(text: string, instruction: string): Promise<{ original: string; rewritten: string; summary_of_changes: string }> {
+  async rewriteText(
+    text: string,
+    instruction: string,
+    context?: string,
+  ): Promise<{ original: string; rewritten: string; summary_of_changes: string }> {
     return this.request<{ original: string; rewritten: string; summary_of_changes: string }>('/ai/rewrite', {
       method: 'POST',
-      body: JSON.stringify({ text, instruction }),
+      body: JSON.stringify({ text, instruction, context }),
     });
   }
 
@@ -366,27 +340,22 @@ class ApiClient {
   }
 
   async getCoverLetters(): Promise<CoverLetter[]> {
-    try {
-      return await this.request<CoverLetter[]>('/ai/cover-letters');
-    } catch {
-      return [];
-    }
+    return this.request<CoverLetter[]>('/ai/cover-letters');
   }
 
   // Resume Tailor
   async tailorResume(data: ResumeTailorRequest): Promise<ResumeTailorResponse> {
-    try {
-      return await this.request<ResumeTailorResponse>('/ai/tailor', {
-        method: 'POST',
-        body: JSON.stringify(data),
-      });
-    } catch (err) {
-      console.warn('Backend tailor request failed, using structured fallback:', err);
-      return DEMO_TAILOR_RESPONSE;
-    }
+    return this.request<ResumeTailorResponse>('/ai/tailor', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   }
 
   // Reports & Private Downloads
+  async getReportMetadata(analysisId: string): Promise<ReportMetadata> {
+    return this.request<ReportMetadata>(`/reports/${encodeURIComponent(analysisId)}`);
+  }
+
   async downloadResume(resumeId: string, filename?: string): Promise<void> {
     await this.downloadAuthenticatedFile(`/resumes/${encodeURIComponent(resumeId)}/download`, filename || 'resume.pdf');
   }
@@ -401,9 +370,7 @@ class ApiClient {
       method: 'POST',
     });
     this.setToken(res.access_token);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
-    }
+    this.setStoredUser(res.user);
     return res;
   }
 
@@ -413,18 +380,12 @@ class ApiClient {
       body: JSON.stringify(data),
     });
     this.setToken(res.access_token);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('resumeiq_user', JSON.stringify(res.user));
-    }
+    this.setStoredUser(res.user);
     return res;
   }
 
   async getRecruiterJobs(): Promise<RecruiterJob[]> {
-    try {
-      return await this.request<RecruiterJob[]>('/recruiter/jobs');
-    } catch {
-      return [];
-    }
+    return await this.request<RecruiterJob[]>('/recruiter/jobs');
   }
 
   async createRecruiterJob(data: RecruiterJobCreate): Promise<RecruiterJob> {
@@ -434,8 +395,8 @@ class ApiClient {
     });
   }
 
-  async deleteRecruiterJob(jobId: string): Promise<{ success: boolean }> {
-    return await this.request<{ success: boolean }>(`/recruiter/jobs/${jobId}`, {
+  async deleteRecruiterJob(jobId: string): Promise<{ message: string; success?: boolean }> {
+    return await this.request<{ message: string; success?: boolean }>(`/recruiter/jobs/${encodeURIComponent(jobId)}`, {
       method: 'DELETE',
     });
   }
@@ -463,26 +424,22 @@ class ApiClient {
     search?: string;
     sort_by?: string;
   }): Promise<CandidateRankingItem[]> {
-    try {
-      const query = new URLSearchParams();
-      if (params?.job_id) query.append('job_id', params.job_id);
-      if (params?.min_score !== undefined) query.append('min_score', params.min_score.toString());
-      if (params?.max_score !== undefined) query.append('max_score', params.max_score.toString());
-      if (params?.skills) query.append('skills', params.skills);
-      if (params?.experience_level) query.append('experience_level', params.experience_level);
-      if (params?.education) query.append('education', params.education);
-      if (params?.search) query.append('search', params.search);
-      if (params?.sort_by) query.append('sort_by', params.sort_by);
+    const query = new URLSearchParams();
+    if (params?.job_id) query.append('job_id', params.job_id);
+    if (params?.min_score !== undefined) query.append('min_score', params.min_score.toString());
+    if (params?.max_score !== undefined) query.append('max_score', params.max_score.toString());
+    if (params?.skills) query.append('skills', params.skills);
+    if (params?.experience_level) query.append('experience_level', params.experience_level);
+    if (params?.education) query.append('education', params.education);
+    if (params?.search) query.append('search', params.search);
+    if (params?.sort_by) query.append('sort_by', params.sort_by);
 
-      const qs = query.toString();
-      return await this.request<CandidateRankingItem[]>(`/recruiter/candidates${qs ? `?${qs}` : ''}`);
-    } catch {
-      return [];
-    }
+    const qs = query.toString();
+    return await this.request<CandidateRankingItem[]>(`/recruiter/candidates${qs ? `?${qs}` : ''}`);
   }
 
   async getCandidateDetail(analysisId: string): Promise<CandidateDetail> {
-    return await this.request<CandidateDetail>(`/recruiter/candidates/${analysisId}`);
+    return await this.request<CandidateDetail>(`/recruiter/candidates/${encodeURIComponent(analysisId)}`);
   }
 
   async downloadRecruiterCandidateResume(analysisId: string, filename?: string): Promise<void> {
@@ -504,11 +461,7 @@ class ApiClient {
 
   // Subscription Billing
   async getBillingOverview(): Promise<BillingOverview> {
-    try {
-      return await this.request<BillingOverview>('/billing/overview');
-    } catch {
-      return DEMO_BILLING_OVERVIEW as BillingOverview;
-    }
+    return await this.request<BillingOverview>('/billing/overview');
   }
 
   async createCheckoutSession(data: { plan_id: string; provider?: string }): Promise<CheckoutSessionResponse> {
@@ -526,28 +479,47 @@ class ApiClient {
     provider: string;
     payment_id?: string;
     payment_method?: string;
-  }): Promise<{ success: boolean; message: string; subscription?: any }> {
+  }): Promise<{
+    success: boolean;
+    message: string;
+    plan?: string;
+    subscription?: Subscription;
+    invoice?: Invoice;
+    payment?: Payment;
+  }> {
     return await this.request('/billing/verify-payment', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
-  async downgradeSubscription(plan_id: string = 'free'): Promise<{ success: boolean; message: string; plan: string }> {
+  async downgradeSubscription(): Promise<{
+    success: boolean;
+    message: string;
+    cancel_at_period_end?: boolean;
+    current_period_end?: string;
+  }> {
     return await this.request('/billing/downgrade', {
       method: 'POST',
-      body: JSON.stringify({ plan_id }),
     });
   }
 
-  async cancelSubscription(immediate: boolean = false): Promise<{ success: boolean; message: string; cancel_at_period_end: boolean }> {
+  async cancelSubscription(immediate: boolean = false): Promise<{
+    success: boolean;
+    message: string;
+    cancel_at_period_end: boolean;
+    current_period_end?: string;
+  }> {
     return await this.request('/billing/cancel', {
       method: 'POST',
       body: JSON.stringify({ immediate }),
     });
   }
 
-  async simulateFailedPayment(provider: string = 'stripe', reason?: string): Promise<{ success: boolean; message: string; status: string }> {
+  async simulateFailedPayment(
+    provider: string = 'stripe',
+    reason?: string,
+  ): Promise<{ success: boolean; message: string; status: string }> {
     return await this.request('/billing/simulate/failed-payment', {
       method: 'POST',
       body: JSON.stringify({ provider, reason }),
@@ -563,12 +535,7 @@ class ApiClient {
 
   // --- AI HIRING COPILOT (B2B SaaS Module) ---
   async getCopilotJobs(): Promise<CopilotJobSummary[]> {
-    try {
-      const jobs = await this.request<CopilotJobSummary[]>('/copilot/jobs');
-      return jobs && jobs.length > 0 ? jobs : DEMO_COPILOT_JOBS;
-    } catch {
-      return DEMO_COPILOT_JOBS;
-    }
+    return await this.request<CopilotJobSummary[]>('/copilot/jobs');
   }
 
   async getCopilotCandidates(params?: {
@@ -578,74 +545,53 @@ class ApiClient {
     search?: string;
     min_score?: number;
   }): Promise<CopilotCandidate[]> {
-    try {
-      const query = new URLSearchParams();
-      if (params?.job_id) query.append('job_id', params.job_id);
-      if (params?.stage) query.append('stage', params.stage);
-      if (params?.decision) query.append('decision', params.decision);
-      if (params?.search) query.append('search', params.search);
-      if (params?.min_score !== undefined) query.append('min_score', params.min_score.toString());
+    const query = new URLSearchParams();
+    if (params?.job_id) query.append('job_id', params.job_id);
+    if (params?.stage) query.append('stage', params.stage);
+    if (params?.decision) query.append('decision', params.decision);
+    if (params?.search) query.append('search', params.search);
+    if (params?.min_score !== undefined) query.append('min_score', params.min_score.toString());
 
-      const qs = query.toString();
-      const candidates = await this.request<CopilotCandidate[]>(`/copilot/candidates${qs ? `?${qs}` : ''}`);
-      return candidates && candidates.length > 0 ? candidates : DEMO_COPILOT_CANDIDATES;
-    } catch {
-      return DEMO_COPILOT_CANDIDATES;
-    }
+    const qs = query.toString();
+    return await this.request<CopilotCandidate[]>(`/copilot/candidates${qs ? `?${qs}` : ''}`);
   }
 
   async getCopilotCandidateDetail(analysisId: string): Promise<CopilotEvaluation> {
-    try {
-      return await this.request<CopilotEvaluation>(`/copilot/candidate/${analysisId}`);
-    } catch {
-      return DEMO_COPILOT_EVALUATION;
-    }
+    return await this.request<CopilotEvaluation>(`/copilot/candidate/${encodeURIComponent(analysisId)}`);
   }
 
   async evaluateCopilotCandidate(analysisId: string): Promise<CopilotEvaluation> {
-    try {
-      return await this.request<CopilotEvaluation>(`/copilot/candidate/${analysisId}/evaluate`, {
-        method: 'POST',
-      });
-    } catch {
-      return DEMO_COPILOT_EVALUATION;
-    }
+    return await this.request<CopilotEvaluation>(`/copilot/candidate/${encodeURIComponent(analysisId)}/evaluate`, {
+      method: 'POST',
+    });
   }
 
   async updateCandidateStage(
     analysisId: string,
-    data: { stage: string; recruiter_notes?: string; hiring_decision?: string }
+    data: { stage: string; recruiter_notes?: string; hiring_decision?: string; rating?: number },
   ): Promise<CopilotEvaluation> {
-    return await this.request<CopilotEvaluation>(`/copilot/candidate/${analysisId}/stage`, {
+    return await this.request<CopilotEvaluation>(`/copilot/candidate/${encodeURIComponent(analysisId)}/stage`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
   }
 
   async getCopilotAnalytics(jobId?: string): Promise<CopilotAnalytics> {
-    try {
-      return await this.request<CopilotAnalytics>(`/copilot/analytics${jobId ? `?job_id=${jobId}` : ''}`);
-    } catch {
-      return DEMO_COPILOT_ANALYTICS;
-    }
+    const qs = jobId ? `?job_id=${encodeURIComponent(jobId)}` : '';
+    return await this.request<CopilotAnalytics>(`/copilot/analytics${qs}`);
   }
 
-  async batchEvaluateCopilot(jobId?: string, minScore?: number): Promise<{
+  async batchEvaluateCopilot(jobId?: string): Promise<{
     success: boolean;
     total_evaluated: number;
     auto_shortlisted: number;
     message: string;
-    evaluated?: number;
-    shortlisted?: number;
-    evaluations?: CopilotEvaluation[];
   }> {
     return await this.request('/copilot/batch-evaluate', {
       method: 'POST',
-      body: JSON.stringify({ job_id: jobId, min_score: minScore }),
+      body: JSON.stringify({ job_id: jobId || null }),
     });
   }
 }
 
 export const api = new ApiClient();
-
-

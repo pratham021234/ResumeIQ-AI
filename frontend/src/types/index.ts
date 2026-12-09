@@ -19,10 +19,10 @@ export interface Resume {
     summary?: string;
     experience?: string;
     education?: string;
-    skills?: string;
+    skills?: string | string[];
     projects?: string;
     certifications?: string;
-    [key: string]: any;
+    [key: string]: string | string[] | Record<string, unknown> | undefined;
   };
   formatting_meta?: {
     page_count?: number;
@@ -207,11 +207,11 @@ export interface RecruiterJob {
   title: string;
   company: string;
   description: string;
-  skills: string[];
-  experience_level: string;
-  status: string;
-  candidate_count: number;
-  average_ats_score: number;
+  skills?: string[] | null;
+  experience_level?: string | null;
+  status?: string | null;
+  candidate_count?: number | null;
+  average_ats_score?: number | null;
   created_at: string;
 }
 
@@ -237,13 +237,34 @@ export interface CandidateRankingItem {
   created_at: string;
 }
 
+export interface ReportMetadata {
+  id: string;
+  analysis_id: string;
+  format: string;
+  download_url?: string | null;
+  created_at: string;
+}
+
+export interface CandidateSkillDetail {
+  skill_name: string;
+  priority?: string;
+  match_percentage?: number;
+}
+
+export interface CandidateScoreDetail {
+  category: string;
+  score: number;
+  status?: string;
+  explanation?: string;
+}
+
 export interface CandidateDetail {
   analysis_id: string;
   resume_id: string;
   candidate_name: string;
   email: string;
-  phone?: string;
-  education?: string;
+  phone?: string | null;
+  education?: string | null;
   job_title: string;
   company: string;
   ats_score: number;
@@ -251,13 +272,13 @@ export interface CandidateDetail {
   skill_match: number;
   experience_match: number;
   raw_resume: string;
-  parsed_sections: Record<string, string>;
+  parsed_sections: Record<string, string | string[] | Record<string, unknown> | undefined>;
   match_explanation: string;
-  missing_skills: string[];
-  verified_skills: string[];
+  missing_skills: Array<string | CandidateSkillDetail>;
+  verified_skills: Array<string | CandidateSkillDetail>;
   strengths: string[];
   concerns: string[];
-  scores: Record<string, number>;
+  scores: CandidateScoreDetail[] | Record<string, number>;
   created_at: string;
 }
 

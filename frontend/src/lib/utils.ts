@@ -85,7 +85,7 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function formatDate(dateString?: string): string {
-  if (!dateString) return 'Oct 07, 2026';
+  if (!dateString) return '—';
   try {
     const datePart = dateString.split('T')[0];
     const parts = datePart.split('-');
@@ -96,4 +96,32 @@ export function formatDate(dateString?: string): string {
     }
   } catch {}
   return dateString.slice(0, 10);
+}
+
+export interface NamedSkillLike {
+  skill_name?: string;
+  skill?: string;
+}
+
+export function extractSkillLabel(skill: string | NamedSkillLike): string {
+  if (typeof skill === 'string') return skill;
+  return skill.skill_name || skill.skill || '';
+}
+
+export function formatParsedSectionValue(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n');
+  }
+  if (typeof value === 'object') {
+    return JSON.stringify(value, null, 2);
+  }
+  return String(value);
+}
+
+export function sanitizeCsvCell(value: unknown): string {
+  const str = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
 }

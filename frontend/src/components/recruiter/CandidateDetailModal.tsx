@@ -21,12 +21,14 @@ import {
   Award,
 } from 'lucide-react';
 import { CandidateDetail } from '@/types';
+import { extractSkillLabel, formatParsedSectionValue } from '@/lib/utils';
 
 interface CandidateDetailModalProps {
   candidate: CandidateDetail | null;
   isOpen: boolean;
   onClose: () => void;
   onExportPdf?: () => void;
+  onDownloadResume?: () => void;
 }
 
 export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
@@ -34,6 +36,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
   isOpen,
   onClose,
   onExportPdf,
+  onDownloadResume,
 }) => {
   const [activeResumeTab, setActiveResumeTab] = useState<'structured' | 'raw'>('structured');
 
@@ -72,6 +75,15 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {onDownloadResume && (
+              <button
+                onClick={onDownloadResume}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:border-indigo-400 rounded-xl transition-colors shadow-xs"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Original Resume</span>
+              </button>
+            )}
             {onExportPdf && (
               <button
                 onClick={onExportPdf}
@@ -284,7 +296,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                         key={idx}
                         className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
                       >
-                        ✓ {skill}
+                        ✓ {extractSkillLabel(skill)}
                       </span>
                     ))
                   ) : (
@@ -309,7 +321,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                         key={idx}
                         className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800"
                       >
-                        ✗ {skill}
+                        ✗ {extractSkillLabel(skill)}
                       </span>
                     ))
                   ) : (
@@ -363,8 +375,8 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                       <span className="font-bold text-zinc-700 dark:text-zinc-300 block mb-1">
                         Professional Summary:
                       </span>
-                      <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed font-sans">
-                        {candidate.parsed_sections.summary}
+                      <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed font-sans whitespace-pre-wrap">
+                        {formatParsedSectionValue(candidate.parsed_sections.summary)}
                       </p>
                     </div>
                   )}
@@ -374,8 +386,8 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                       <span className="font-bold text-zinc-700 dark:text-zinc-300 block mb-1">
                         Technical Skills:
                       </span>
-                      <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed font-sans">
-                        {candidate.parsed_sections.skills}
+                      <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed font-sans whitespace-pre-wrap">
+                        {formatParsedSectionValue(candidate.parsed_sections.skills)}
                       </p>
                     </div>
                   )}
@@ -386,7 +398,7 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                         Work Experience:
                       </span>
                       <pre className="text-zinc-600 dark:text-zinc-400 leading-relaxed whitespace-pre-wrap font-sans">
-                        {candidate.parsed_sections.experience}
+                        {formatParsedSectionValue(candidate.parsed_sections.experience)}
                       </pre>
                     </div>
                   )}
@@ -394,10 +406,10 @@ export const CandidateDetailModal: React.FC<CandidateDetailModalProps> = ({
                   {candidate.parsed_sections?.education && (
                     <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-800">
                       <span className="font-bold text-zinc-700 dark:text-zinc-300 block mb-1">
-                        Education & Credentials:
+                        Education &amp; Credentials:
                       </span>
-                      <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed font-sans">
-                        {candidate.parsed_sections.education}
+                      <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed font-sans whitespace-pre-wrap">
+                        {formatParsedSectionValue(candidate.parsed_sections.education)}
                       </p>
                     </div>
                   )}
