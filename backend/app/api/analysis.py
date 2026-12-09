@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
+from app.core.rate_limit import rate_limit_upload
 from app.models.models import (
     Analysis, AnalysisScore, KeywordMatch, SkillGap, ResumeIssue,
     Recommendation, Resume, JobDescription, User, Report
@@ -96,7 +97,7 @@ def build_analysis_response(analysis: Analysis, db: Session) -> AnalysisOut:
         created_at=analysis.created_at
     )
 
-@router.post("", response_model=AnalysisOut)
+@router.post("", response_model=AnalysisOut, dependencies=[rate_limit_upload])
 def run_analysis(
     req: AnalysisRequest,
     db: Session = Depends(get_db),

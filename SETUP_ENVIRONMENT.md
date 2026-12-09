@@ -98,6 +98,20 @@ The repository uses three designated environment template files matching the act
 | `MAX_FILE_SIZE_MB`| **OPTIONAL**| `10` | `10` (strict validation) |
 | `STRIPE_SECRET_KEY`| **OPTIONAL in dev** | Mock key | Required if Stripe payments enabled |
 | `STRIPE_PUBLISHABLE_KEY`| **OPTIONAL in dev** | Mock key | Required if Stripe payments enabled |
+| `REDIS_URL` | **OPTIONAL in dev / REQUIRED in prod** | `redis://127.0.0.1:6379/0` | Shared Redis URL for multi-worker rate limiting |
+| `RATE_LIMIT_ENABLED` | **OPTIONAL** | `true` | Enables/disables rate limiting middleware/deps |
+| `RATE_LIMIT_STORAGE_BACKEND` | **OPTIONAL** | `auto` | `auto`, `redis`, or `memory` (dev/test only) |
+| `RATE_LIMIT_FAIL_CLOSED` | **OPTIONAL** | `true` | Returns HTTP 503 if Redis storage fails in production |
+| `RATE_LIMIT_ALLOW_IN_MEMORY_IN_PRODUCTION` | **OPTIONAL** | `false` | Must remain `false` on multi-worker production |
+| `TRUSTED_PROXY_IPS` | **OPTIONAL** | `""` (empty) | Comma-separated proxy IPs/CIDRs trusted for `X-Forwarded-For` |
+| `RATE_LIMIT_WINDOW_SECONDS` | **OPTIONAL** | `60` | Sliding window duration in seconds |
+| `RATE_LIMIT_AUTH_PER_MINUTE` | **OPTIONAL** | `10` | Auth signup/login/demo-login requests per window |
+| `RATE_LIMIT_UPLOAD_PER_MINUTE` | **OPTIONAL** | `15` | Resume upload/duplicate/analysis requests per window |
+| `RATE_LIMIT_AI_PER_MINUTE` | **OPTIONAL** | `12` | AI tailor/improve/rewrite/cover-letter requests per window |
+| `RATE_LIMIT_RECRUITER_BATCH_PER_MINUTE` | **OPTIONAL** | `10` | Batch screening and Copilot batch/re-evaluation limit |
+| `RATE_LIMIT_EXPORT_PER_MINUTE` | **OPTIONAL** | `20` | Private document downloads and CSV/PDF export limit |
+| `RATE_LIMIT_WEBHOOK_PER_MINUTE` | **OPTIONAL** | `60` | Billing mutations and Stripe/Razorpay webhooks limit |
+| `RATE_LIMIT_PER_MINUTE` | **OPTIONAL** | `60` | Copilot candidate stage updates and fallback limit |
 | `STRIPE_WEBHOOK_SECRET` | **OPTIONAL in dev** | Mock secret | Required for Stripe webhooks |
 | `RAZORPAY_KEY_ID` | **OPTIONAL in dev** | Mock key | Required if Razorpay enabled |
 | `RAZORPAY_KEY_SECRET` | **OPTIONAL in dev** | Mock secret | Required if Razorpay enabled |
@@ -149,9 +163,9 @@ During the audit, the following integrations were checked against the current co
 1. **Google OAuth (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`)**:
    - **Status**: *Planned / Architectural preparation only.*
    - **Current Implementation**: The application currently uses custom email/password authentication with Bcrypt hashing and JWT bearer tokens (`/api/auth/login`, `/api/auth/signup`, `/api/auth/me`). Google OAuth is supported in configuration settings but does not have active OAuth2 callback routes yet.
-2. **Redis In-Memory Cache**:
-   - **Status**: *Not implemented in application runtime.*
-   - **Current Implementation**: Database queries use SQLAlchemy ORM with SQLite (dev) or PostgreSQL (prod). "Redis" appears only in sample resume text and keyword lists. No `REDIS_URL` is required or utilized.
+2. **Redis Rate-Limiting Storage (`REDIS_URL`)**:
+   - **Status**: *Active for rate limiting.*
+   - **Current Implementation**: Uses Redis sliding-window counters when `REDIS_URL` is configured (required in `ENVIRONMENT=production` unless `RATE_LIMIT_ALLOW_IN_MEMORY_IN_PRODUCTION=true`). In development/test without `REDIS_URL`, uses a process-local in-memory sliding-window backend (not shared across multiple workers). Application response caching / background queues remain future phases.
 3. **Direct Resend SDK**:
    - **Status**: *Supported via SMTP.*
    - **Current Implementation**: Email dispatch uses standard SMTP configuration (`SMTP_HOST=smtp.resend.com`, `SMTP_PORT=587`, `SMTP_USER=resend`, `SMTP_PASSWORD=<api_key>`).
@@ -243,6 +257,8 @@ openssl rand -base64 32
    - `CORS_ORIGINS` = `https://yourdomain.com,https://www.yourdomain.com`
    - `DATABASE_URL` = `postgresql://postgres.xxx:[PASSWORD]@aws-0-[REGION].pooler.supabase.com:6543/postgres?pgbouncer=true`
    - `SECRET_KEY` = `[Generated 256-bit secret]`
+   - `REDIS_URL` = `redis://default:[PASSWORD]@[HOST]:6379/0` (or `rediss://...`)
+   - `TRUSTED_PROXY_IPS` = `[Your reverse proxy / load balancer CIDR, e.g. 10.0.0.0/8]`
    - `GEMINI_API_KEY` = `AIzaSy...`
    - `STRIPE_SECRET_KEY` = `sk_live_...`
    - `STRIPE_WEBHOOK_SECRET` = `whsec_...`
@@ -298,3 +314,40 @@ python -c "from app.core.config import settings; print('Environment:', settings.
    If a key is accidentally exposed, revoke and regenerate it immediately from its respective provider dashboard.
 4. **Separation of Concerns**:
    Private backend secrets (`STRIPE_SECRET_KEY`, `GEMINI_API_KEY`, `DATABASE_URL`) must NEVER be prefixed with `NEXT_PUBLIC_` or imported into frontend client components.
+
+---
+
+## 10. Rate Limiting, Redis Storage, and Proxy Security
+
+### 10.1 Protected Endpoint Groups & Default Limits (`RATE_LIMIT_WINDOW_SECONDS=60`)
+
+| Group | Environment Variable | Default / Window | Key Policy | Protected Endpoints |
+| :--- | :--- | :--- | :--- | :--- |
+| **Auth** | `RATE_LIMIT_AUTH_PER_MINUTE` | `10` | Client IP | `POST /api/auth/signup`, `/api/auth/login`, `/api/auth/demo-login`, `/api/recruiter/auth/login`, `/api/recruiter/auth/signup`, `/api/recruiter/auth/demo-login` |
+| **Uploads & Analysis** | `RATE_LIMIT_UPLOAD_PER_MINUTE` | `15` | Verified User (`15`) + IP ceiling (`45`) | `POST /api/resumes/upload`, `POST /api/resumes/{id}/duplicate`, `POST /api/analysis` |
+| **AI Generation** | `RATE_LIMIT_AI_PER_MINUTE` | `12` | Verified User (`12`) + IP ceiling (`36`) | `POST /api/ai/tailor`, `/api/ai/improve-bullet`, `/api/ai/rewrite`, `/api/ai/cover-letter` |
+| **Recruiter Batch & Copilot Compute** | `RATE_LIMIT_RECRUITER_BATCH_PER_MINUTE` | `10` | Verified User (`10`) + IP ceiling (`30`) | `POST /api/recruiter/screen-batch`, `POST /api/copilot/batch-evaluate`, `POST /api/copilot/candidate/{id}/evaluate` |
+| **Exports & Document Downloads** | `RATE_LIMIT_EXPORT_PER_MINUTE` | `20` | Verified User (`20`) + IP ceiling (`60`) | `GET /api/reports/{id}/pdf`, `GET /api/resumes/{id}/download`, `GET /api/recruiter/candidates/{id}/resume`, `GET /api/recruiter/export/csv`, `GET /api/recruiter/export/pdf` |
+| **Billing & Webhooks** | `RATE_LIMIT_WEBHOOK_PER_MINUTE` | `60` | Verified User + IP ceiling (`billing`) / IP (`webhook`) | `POST /api/billing/checkout`, `/verify-payment`, `/downgrade`, `/cancel`, `/simulate/*`, `/webhook/stripe`, `/webhook/razorpay` |
+| **Pipeline Mutations** | `RATE_LIMIT_PER_MINUTE` | `60` | Verified User (`60`) + IP ceiling (`180`) | `PUT /api/copilot/candidate/{id}/stage` |
+
+Ordinary read-only navigation, health checks (`GET /health`), dashboard stats (`GET /api/dashboard/stats`), and list views remain unthrottled.
+
+### 10.2 Storage Backends: Development vs. Production
+
+- **Production (`ENVIRONMENT=production`)**:
+  - Shared Redis (`REDIS_URL`) is **required** at startup (`validate_settings`) so counters remain consistent across multiple Uvicorn/Gunicorn workers (`--workers 4`) and horizontal replicas.
+  - Missing `REDIS_URL` or Redis connectivity/eval errors fail closed with **HTTP 503 Service Unavailable** and `Retry-After: 30` when `RATE_LIMIT_FAIL_CLOSED=true` (default), preventing silent bypass of production limits.
+- **Development / Test (`ENVIRONMENT=development|test`)**:
+  - Uses Redis if `REDIS_URL` is configured and reachable; otherwise falls back explicitly to `InMemoryRateLimitBackend`.
+  - **Known Limitation**: Process-local in-memory counters are not shared across multiple worker processes or containers. Never rely on memory mode for multi-worker production (`RATE_LIMIT_ALLOW_IN_MEMORY_IN_PRODUCTION` must stay `false`).
+
+### 10.3 Trusted Proxy Handling (`TRUSTED_PROXY_IPS`)
+
+- Client IP extraction ignores `X-Forwarded-For` and `X-Real-IP` by default (`TRUSTED_PROXY_IPS=""`), using `request.client.host` directly so spoofed headers cannot bypass limits.
+- When running behind a load balancer / reverse proxy (e.g., Nginx, Cloudflare, Railway, AWS ALB), set `TRUSTED_PROXY_IPS` to the proxy IPs/CIDRs (e.g., `TRUSTED_PROXY_IPS=10.0.0.0/8,172.16.0.0/12,127.0.0.1`). `X-Forwarded-For` is evaluated right-to-left, stripping trusted proxy hops and selecting the first untrusted client IP.
+
+### 10.4 Tuning & Response Contract
+
+- Operators can override any `RATE_LIMIT_*` or `RATE_LIMIT_WINDOW_SECONDS` variable without code changes.
+- Rate-limited responses return HTTP `429 Too Many Requests` with `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining: 0`, `X-RateLimit-Reset`, and JSON body `{"detail": "...", "error": "rate_limit_exceeded", "retry_after": <seconds>}` without internal stack traces or Redis details.

@@ -18,6 +18,11 @@ from app.schemas.schemas import (
 )
 from app.services.billing_service import BillingService
 from app.core.config import settings
+from app.core.rate_limit import (
+    block_in_production_dependency,
+    rate_limit_billing,
+    rate_limit_webhook,
+)
 
 router = APIRouter(prefix="/billing", tags=["Subscription Billing"])
 
@@ -165,7 +170,7 @@ def get_billing_overview(
         payments=payments_out
     )
 
-@router.post("/checkout", response_model=CheckoutSessionOut)
+@router.post("/checkout", response_model=CheckoutSessionOut, dependencies=[rate_limit_billing])
 def create_checkout_session(
     data: CheckoutSessionCreate,
     db: Session = Depends(get_db),
@@ -185,7 +190,7 @@ def create_checkout_session(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-@router.post("/verify-payment")
+@router.post("/verify-payment", dependencies=[rate_limit_billing])
 def verify_and_activate_payment(
     data: PaymentVerifyRequest,
     db: Session = Depends(get_db),
@@ -206,7 +211,7 @@ def verify_and_activate_payment(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-@router.post("/downgrade")
+@router.post("/downgrade", dependencies=[rate_limit_billing])
 def downgrade_subscription(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -216,7 +221,7 @@ def downgrade_subscription(
     result = BillingService.cancel_subscription(user=current_user, db=db, immediate=True)
     return result
 
-@router.post("/cancel")
+@router.post("/cancel", dependencies=[rate_limit_billing])
 def cancel_subscription(
     data: SubscriptionCancelRequest,
     db: Session = Depends(get_db),
@@ -231,7 +236,13 @@ def cancel_subscription(
     )
     return result
 
-@router.post("/simulate/failed-payment")
+@router.post(
+    "/simulate/failed-payment",
+    dependencies=[
+        block_in_production_dependency("Billing simulation is disabled in production."),
+        rate_limit_billing,
+    ],
+)
 def simulate_failed_payment(
     data: SimulationActionRequest,
     db: Session = Depends(get_db),
@@ -249,7 +260,13 @@ def simulate_failed_payment(
     )
     return result
 
-@router.post("/simulate/trial-expiration")
+@router.post(
+    "/simulate/trial-expiration",
+    dependencies=[
+        block_in_production_dependency("Billing simulation is disabled in production."),
+        rate_limit_billing,
+    ],
+)
 def simulate_trial_expiration(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -262,14 +279,14 @@ def simulate_trial_expiration(
     return result
 
 # Webhooks
-@router.post("/webhook/stripe")
+@router.post("/webhook/stripe", dependencies=[rate_limit_webhook])
 async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     """Handle Stripe asynchronous webhook events."""
     payload = await request.body()
     # In live mode: stripe.Webhook.construct_event(payload, sig_header, settings.STRIPE_WEBHOOK_SECRET)
     return {"status": "received", "provider": "stripe", "timestamp": utc_now().isoformat()}
 
-@router.post("/webhook/razorpay")
+@router.post("/webhook/razorpay", dependencies=[rate_limit_webhook])
 async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
     """Handle Razorpay asynchronous webhook events."""
     payload = await request.body()

@@ -80,7 +80,30 @@ class Settings(BaseModel):
     NEXTAUTH_URL: Optional[str] = os.getenv("NEXTAUTH_URL", None)
     GOOGLE_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_CLIENT_ID", None)
     GOOGLE_CLIENT_SECRET: Optional[str] = os.getenv("GOOGLE_CLIENT_SECRET", None)
+
+    # Rate Limiting, Redis & Proxy Trust
+    RATE_LIMIT_ENABLED: bool = os.getenv("RATE_LIMIT_ENABLED", "true").lower() in ("true", "1", "yes")
+    REDIS_URL: Optional[str] = os.getenv("REDIS_URL", None)
+    RATE_LIMIT_STORAGE_BACKEND: str = os.getenv("RATE_LIMIT_STORAGE_BACKEND", "auto")
+    RATE_LIMIT_ALLOW_IN_MEMORY_IN_PRODUCTION: bool = os.getenv(
+        "RATE_LIMIT_ALLOW_IN_MEMORY_IN_PRODUCTION", "false"
+    ).lower() in ("true", "1", "yes")
+    RATE_LIMIT_FAIL_CLOSED: bool = os.getenv("RATE_LIMIT_FAIL_CLOSED", "true").lower() in (
+        "true",
+        "1",
+        "yes",
+    )
+    TRUSTED_PROXY_IPS: str = os.getenv("TRUSTED_PROXY_IPS", "")
+    RATE_LIMIT_WINDOW_SECONDS: int = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
     RATE_LIMIT_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
+    RATE_LIMIT_AUTH_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_AUTH_PER_MINUTE", "10"))
+    RATE_LIMIT_UPLOAD_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_UPLOAD_PER_MINUTE", "15"))
+    RATE_LIMIT_AI_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_AI_PER_MINUTE", "12"))
+    RATE_LIMIT_RECRUITER_BATCH_PER_MINUTE: int = int(
+        os.getenv("RATE_LIMIT_RECRUITER_BATCH_PER_MINUTE", "10")
+    )
+    RATE_LIMIT_EXPORT_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_EXPORT_PER_MINUTE", "20"))
+    RATE_LIMIT_WEBHOOK_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_WEBHOOK_PER_MINUTE", "60"))
 
 
     # AI Integration (Google Gemini)
@@ -198,6 +221,17 @@ def validate_settings(cfg: Settings) -> None:
                 "For high-concurrency production deployments, PostgreSQL (Supabase/Neon) is recommended.",
                 file=sys.stderr,
             )
+
+        if cfg.RATE_LIMIT_ENABLED and not cfg.RATE_LIMIT_ALLOW_IN_MEMORY_IN_PRODUCTION:
+            if cfg.RATE_LIMIT_STORAGE_BACKEND.strip().lower() == "memory" or not (
+                cfg.REDIS_URL and cfg.REDIS_URL.strip()
+            ):
+                raise ConfigurationError(
+                    "CRITICAL PRODUCTION CONFIG: Shared Redis storage (REDIS_URL) is required for "
+                    "distributed rate limiting when ENVIRONMENT=production.\n"
+                    "Set REDIS_URL (e.g. redis://... or rediss://...) or explicitly opt into "
+                    "single-worker mode via RATE_LIMIT_ALLOW_IN_MEMORY_IN_PRODUCTION=true."
+                )
 
     # Fail fast if any required variables are missing
     if missing_variables:

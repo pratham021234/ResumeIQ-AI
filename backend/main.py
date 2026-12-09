@@ -1,9 +1,11 @@
 import os
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.database import Base, engine, SessionLocal
+from app.core.rate_limit import RateLimitExceededError
 from app.services.seed_data import seed_database
 
 # Routers
@@ -52,6 +54,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def attach_rate_limit_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    headers = getattr(request.state, "rate_limit_headers", None)
+    if headers:
+        for header_name, header_val in headers.items():
+            if header_name not in response.headers:
+                response.headers[header_name] = header_val
+    return response
+
 # Include Routers
 app.include_router(auth_router, prefix="/api")
 app.include_router(resumes_router, prefix="/api")
@@ -63,6 +76,19 @@ app.include_router(dashboard_router, prefix="/api")
 app.include_router(recruiter_router, prefix="/api")
 app.include_router(billing_router, prefix="/api")
 app.include_router(copilot_router, prefix="/api")
+
+
+@app.exception_handler(RateLimitExceededError)
+async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceededError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.detail,
+            "error": "rate_limit_exceeded",
+            "retry_after": exc.retry_after,
+        },
+        headers=dict(exc.headers or {}),
+    )
 
 
 @app.get("/")

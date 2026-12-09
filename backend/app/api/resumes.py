@@ -5,6 +5,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
+from app.core.rate_limit import rate_limit_export, rate_limit_upload
 from app.models.models import Resume, ResumeVersion, User, CoverLetter
 from app.schemas.schemas import ResumeOut, ResumeUpdate
 from app.parsers.resume_parser import ResumeParser
@@ -12,7 +13,7 @@ from app.services.document_storage import DocumentStorageService
 
 router = APIRouter(prefix="/resumes", tags=["Resumes"])
 
-@router.post("/upload", response_model=ResumeOut)
+@router.post("/upload", response_model=ResumeOut, dependencies=[rate_limit_upload])
 async def upload_resume(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
@@ -100,7 +101,7 @@ def get_resume(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this resume")
     return ResumeOut.model_validate(resume)
 
-@router.get("/{resume_id}/download")
+@router.get("/{resume_id}/download", dependencies=[rate_limit_export])
 def download_resume_file(
     resume_id: str,
     db: Session = Depends(get_db),
@@ -161,7 +162,7 @@ def update_resume(
 
     return ResumeOut.model_validate(resume)
 
-@router.post("/{resume_id}/duplicate", response_model=ResumeOut)
+@router.post("/{resume_id}/duplicate", response_model=ResumeOut, dependencies=[rate_limit_upload])
 def duplicate_resume(
     resume_id: str,
     db: Session = Depends(get_db),

@@ -17,6 +17,7 @@ if str(backend_root) not in sys.path:
 
 from app.core.config import settings
 from app.core.database import Base, get_db as core_get_db
+from app.core.rate_limit import rate_limiter
 from app.api.deps import get_db as deps_get_db
 from app.models.models import User
 from app.core.security import get_password_hash
@@ -36,9 +37,13 @@ def setup_test_db(tmp_path, monkeypatch):
     isolated_uploads = tmp_path / "uploads"
     os.makedirs(isolated_uploads, exist_ok=True)
     monkeypatch.setattr(settings, "UPLOAD_DIR", str(isolated_uploads))
+    rate_limiter.reset_in_memory()
+    rate_limiter.set_redis_backend_for_tests(None)
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     yield
+    rate_limiter.reset_in_memory()
+    rate_limiter.set_redis_backend_for_tests(None)
     Base.metadata.drop_all(bind=test_engine)
 
 @pytest.fixture

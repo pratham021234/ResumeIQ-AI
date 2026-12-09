@@ -2,6 +2,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
+from app.core.rate_limit import rate_limit_export
 from app.models.models import Report, Analysis, Resume, JobDescription, User
 from app.schemas.schemas import ReportOut
 from app.services.document_storage import DocumentStorageService
@@ -10,7 +11,7 @@ from app.services.pdf_report_service import PDFReportService
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
 
-@router.get("/{analysis_id}/pdf")
+@router.get("/{analysis_id}/pdf", dependencies=[rate_limit_export])
 def download_report_pdf(
     analysis_id: str,
     db: Session = Depends(get_db),

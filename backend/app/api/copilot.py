@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_recruiter
+from app.core.rate_limit import rate_limit_mutation, rate_limit_recruiter_batch
 from app.models.models import (
     User, JobDescription, Analysis, Resume, CandidateEvaluation, SkillGap
 )
@@ -171,7 +172,7 @@ def get_candidate_copilot_detail(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
-@router.post("/candidate/{analysis_id}/evaluate")
+@router.post("/candidate/{analysis_id}/evaluate", dependencies=[rate_limit_recruiter_batch])
 def force_reevaluate_candidate(
     analysis_id: str,
     db: Session = Depends(get_db),
@@ -189,7 +190,7 @@ def force_reevaluate_candidate(
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
-@router.put("/candidate/{analysis_id}/stage")
+@router.put("/candidate/{analysis_id}/stage", dependencies=[rate_limit_mutation])
 def update_candidate_stage_and_decision(
     analysis_id: str,
     data: StageUpdateRequest,
@@ -230,7 +231,7 @@ def get_copilot_analytics(
             raise HTTPException(status_code=403, detail="Not authorized to view analytics for this job opening")
     return CopilotService.get_pipeline_analytics(job_id, db, user_id=str(current_user.id))
 
-@router.post("/batch-evaluate")
+@router.post("/batch-evaluate", dependencies=[rate_limit_recruiter_batch])
 def batch_evaluate_candidates(
     data: BatchEvaluateRequest,
     db: Session = Depends(get_db),

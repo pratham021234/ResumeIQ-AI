@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
 from app.core.config import settings
+from app.core.rate_limit import block_in_production_dependency, rate_limit_auth
 from app.models.models import User
 from app.schemas.schemas import UserCreate, UserLogin, UserOut, Token
 from app.core.security import verify_password, get_password_hash, create_access_token
@@ -9,7 +10,7 @@ from app.core.security import verify_password, get_password_hash, create_access_
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-@router.post("/signup", response_model=Token)
+@router.post("/signup", response_model=Token, dependencies=[rate_limit_auth])
 def signup(data: UserCreate, db: Session = Depends(get_db)):
     normalized_email = data.email.strip().lower()
     existing = db.query(User).filter(User.email == normalized_email).first()
@@ -38,7 +39,7 @@ def signup(data: UserCreate, db: Session = Depends(get_db)):
     return Token(access_token=token, user=UserOut.model_validate(user))
 
 
-@router.post("/login", response_model=Token)
+@router.post("/login", response_model=Token, dependencies=[rate_limit_auth])
 def login(data: UserLogin, db: Session = Depends(get_db)):
     normalized_email = data.email.strip().lower()
     user = db.query(User).filter(User.email == normalized_email).first()
@@ -51,7 +52,14 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
     return Token(access_token=token, user=UserOut.model_validate(user))
 
 
-@router.post("/demo-login", response_model=Token)
+@router.post(
+    "/demo-login",
+    response_model=Token,
+    dependencies=[
+        block_in_production_dependency("Demo login is disabled in production."),
+        rate_limit_auth,
+    ],
+)
 def demo_login(db: Session = Depends(get_db)):
     if settings.is_production:
         raise HTTPException(

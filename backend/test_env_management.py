@@ -76,8 +76,34 @@ def test_environment_validation():
     assert "https://portal.resumeiq.ai" in origins
     print("  -> PASSED: CORS origins correctly parsed & merged:", origins)
 
+    print("\n[TEST 6/6] Testing production Redis rate-limit configuration guard...")
+    prod_missing_redis = Settings(
+        GEMINI_API_KEY="test_key",
+        DATABASE_URL="postgresql://user:pass@localhost:5432/db",
+        SECRET_KEY="a-strong-unique-production-secret-key-at-least-32-chars",
+        ENVIRONMENT="production",
+        REDIS_URL=None,
+    )
+    try:
+        validate_settings(prod_missing_redis)
+        print("  -> FAILED: Missing REDIS_URL in production was not rejected!")
+        sys.exit(1)
+    except ConfigurationError as e:
+        assert "REDIS_URL" in str(e), "Error message should mention REDIS_URL"
+        print("  -> PASSED: Successfully enforced REDIS_URL requirement in production.")
+
+    prod_with_redis = Settings(
+        GEMINI_API_KEY="test_key",
+        DATABASE_URL="postgresql://user:pass@localhost:5432/db",
+        SECRET_KEY="a-strong-unique-production-secret-key-at-least-32-chars",
+        ENVIRONMENT="production",
+        REDIS_URL="redis://localhost:6379/0",
+    )
+    validate_settings(prod_with_redis)
+    print("  -> PASSED: Production configuration with REDIS_URL accepted.")
+
     print("\n========================================================")
-    print("ALL 5/5 ENVIRONMENT MANAGEMENT VERIFICATION TESTS PASSED!")
+    print("ALL 6/6 ENVIRONMENT MANAGEMENT VERIFICATION TESTS PASSED!")
     print("========================================================")
 
 if __name__ == "__main__":

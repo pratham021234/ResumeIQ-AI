@@ -3,6 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
+from app.core.rate_limit import rate_limit_ai
 from app.models.models import CoverLetter, Resume, ResumeVersion, JobDescription, User
 from app.schemas.schemas import (
     BulletImproveRequest, BulletImproveResponse,
@@ -15,7 +16,7 @@ from app.ai.tailor_service import ResumeTailorService
 
 router = APIRouter(prefix="/ai", tags=["AI Engine"])
 
-@router.post("/tailor", response_model=ResumeTailorResponse)
+@router.post("/tailor", response_model=ResumeTailorResponse, dependencies=[rate_limit_ai])
 def tailor_resume_endpoint(
     data: ResumeTailorRequest,
     db: Session = Depends(get_db),
@@ -88,7 +89,7 @@ def tailor_resume_endpoint(
         new_resume_id=str(new_resume.id)
     )
 
-@router.post("/improve-bullet", response_model=BulletImproveResponse)
+@router.post("/improve-bullet", response_model=BulletImproveResponse, dependencies=[rate_limit_ai])
 def improve_bullet(
     data: BulletImproveRequest,
     current_user: User = Depends(get_current_user)
@@ -102,7 +103,7 @@ def improve_bullet(
     )
     return BulletImproveResponse(**result)
 
-@router.post("/rewrite", response_model=TextRewriteResponse)
+@router.post("/rewrite", response_model=TextRewriteResponse, dependencies=[rate_limit_ai])
 def rewrite_text(
     data: TextRewriteRequest,
     current_user: User = Depends(get_current_user)
@@ -116,7 +117,7 @@ def rewrite_text(
     )
     return TextRewriteResponse(**result)
 
-@router.post("/cover-letter", response_model=CoverLetterResponse)
+@router.post("/cover-letter", response_model=CoverLetterResponse, dependencies=[rate_limit_ai])
 def create_cover_letter(
     data: CoverLetterRequest,
     db: Session = Depends(get_db),

@@ -23,6 +23,12 @@ from app.schemas.schemas import (
 )
 from app.core.security import create_access_token, verify_password, get_password_hash
 from app.core.config import settings
+from app.core.rate_limit import (
+    block_in_production_dependency,
+    rate_limit_auth,
+    rate_limit_export,
+    rate_limit_recruiter_batch,
+)
 from app.scoring.ats_scoring import ATSScoringEngine
 from app.scoring.keyword_extractor import extract_keywords_from_jd
 from app.parsers.resume_parser import ResumeParser
@@ -121,7 +127,14 @@ def extract_candidate_meta(parsed_resume: Dict[str, Any], filename: str) -> Dict
     }
 
 # --- RECRUITER AUTHENTICATION ---
-@router.post("/auth/demo-login", response_model=Token)
+@router.post(
+    "/auth/demo-login",
+    response_model=Token,
+    dependencies=[
+        block_in_production_dependency("Demo login is disabled in production."),
+        rate_limit_auth,
+    ],
+)
 def recruiter_demo_login(db: Session = Depends(get_db)):
     """1-click demo authentication for the Recruiter Portal (development/testing only)."""
     if settings.is_production:
@@ -150,7 +163,7 @@ def recruiter_demo_login(db: Session = Depends(get_db)):
         user=UserOut.model_validate(user)
     )
 
-@router.post("/auth/login", response_model=Token)
+@router.post("/auth/login", response_model=Token, dependencies=[rate_limit_auth])
 def recruiter_login(data: UserLogin, db: Session = Depends(get_db)):
     normalized_email = data.email.strip().lower()
     user = db.query(User).filter(User.email == normalized_email).first()
@@ -174,7 +187,7 @@ def recruiter_login(data: UserLogin, db: Session = Depends(get_db)):
         user=UserOut.model_validate(user)
     )
 
-@router.post("/auth/signup", response_model=Token)
+@router.post("/auth/signup", response_model=Token, dependencies=[rate_limit_auth])
 def recruiter_signup(data: UserLogin, full_name: Optional[str] = None, db: Session = Depends(get_db)):
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
@@ -320,7 +333,7 @@ def delete_recruiter_job(
     return {"message": "Job opening deleted successfully"}
 
 # --- BULK RESUME UPLOAD & SCREENING ENGINE ---
-@router.post("/screen-batch")
+@router.post("/screen-batch", dependencies=[rate_limit_recruiter_batch])
 async def screen_batch_resumes(
     job_id: str = Form(...),
     files: List[UploadFile] = File(...),
@@ -703,7 +716,7 @@ def get_candidate_detail(
 
 
 # --- CANDIDATE ORIGINAL RESUME DOWNLOAD ---
-@router.get("/candidates/{analysis_id}/resume")
+@router.get("/candidates/{analysis_id}/resume", dependencies=[rate_limit_export])
 def download_candidate_resume(
     analysis_id: str,
     db: Session = Depends(get_db),
@@ -736,7 +749,7 @@ def download_candidate_resume(
 
 
 # --- EXPORT LEADERBOARD CSV ---
-@router.get("/export/csv")
+@router.get("/export/csv", dependencies=[rate_limit_export])
 def export_candidates_csv(
     job_id: Optional[str] = None,
     db: Session = Depends(get_db),
@@ -791,7 +804,7 @@ def export_candidates_csv(
     )
 
 # --- EXPORT LEADERBOARD PDF ---
-@router.get("/export/pdf")
+@router.get("/export/pdf", dependencies=[rate_limit_export])
 def export_candidates_pdf(
     job_id: Optional[str] = None,
     db: Session = Depends(get_db),
